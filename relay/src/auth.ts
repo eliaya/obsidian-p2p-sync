@@ -1,4 +1,4 @@
-import { derive, getSessionVersion, hex, unb64 } from './db';
+import { hex, unb64 } from './db';
 
 const MAX_SKEW_MS = 5 * 60 * 1000;
 
@@ -25,32 +25,53 @@ export async function verifyPeer(request: Request): Promise<string | null> {
 	}
 }
 
-// ---- admin session: stateless cookie `expiryMs.hmac` ----
+// ---- admin: Cloudflare Access (one-time PIN) guards /api/admin/*; its token is checked again here ----
 
-const COOKIE = 'pvs_session';
-const SESSION_MS = 43_200_000;
-const unhex = (s: string) => Uint8Array.from(s.match(/../g) ?? [], (h) => parseInt(h, 16));
-const cookieKey = (env: Env) => derive(env, 'cookie');
+export type Access = { issuer: string; aud: string };
 
-// token is 256-bit random, so a plain SHA-256 comparison is enough (no key stretching).
-export async function checkAdminToken(env: Env, token: unknown): Promise<boolean> {
-	if (typeof token !== 'string') return false;
-	const want = unhex(env.ADMIN_TOKEN_HASH);
-	const got = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(token)));
-	return want.length === got.length && got.reduce((d, b, i) => d | (b ^ want[i]), 0) === 0; // constant time
+// Both are set after deploy, once the Access application exists; without them every admin call is refused.
+export function accessConfig(env: Env): Access | null {
+	const team = env.ACCESS_TEAM_DOMAIN?.trim().replace(/\/+$/, '');
+	const aud = env.ACCESS_AUD?.trim();
+	if (!team || !aud) return null;
+	// A team name or host means https; an explicit http:// origin is only for the local end-to-end run (plugin/e2e).
+	return { issuer: /^https?:\/\//.test(team) ? team : `https://${team.includes('.') ? team : `${team}.cloudflareaccess.com`}`, aud };
 }
 
-export async function sessionCookie(env: Env): Promise<string> {
-	const exp = String(Date.now() + SESSION_MS);
-	const mac = hex(await crypto.subtle.sign('HMAC', await cookieKey(env), new TextEncoder().encode(`${exp}.${await getSessionVersion(env)}`)));
-	return `${COOKIE}=${exp}.${mac}; HttpOnly; Secure; SameSite=Strict; Path=/api/admin; Max-Age=${SESSION_MS / 1000}`;
+type Jwk = JsonWebKey & { kid?: string };
+let certs: { url: string; keys: Jwk[] } | null = null; // per isolate; refetched for an unknown kid (keys rotate)
+
+async function loadCerts(url: string): Promise<Jwk[]> {
+	const res = await fetch(url);
+	const keys = res.ok ? ((await res.json()) as { keys?: unknown }).keys : null;
+	if (!Array.isArray(keys)) throw new Error(`access certs: ${res.status}`);
+	return (certs = { url, keys }).keys;
 }
 
-export const clearCookie = `${COOKIE}=; HttpOnly; Secure; SameSite=Strict; Path=/api/admin; Max-Age=0`;
+async function signingKey(url: string, kid: string): Promise<Jwk | undefined> {
+	const keys = certs?.url === url ? certs.keys : await loadCerts(url);
+	return keys.find((k) => k.kid === kid) ?? (await loadCerts(url)).find((k) => k.kid === kid);
+}
 
-export async function hasSession(req: Request, env: Env): Promise<boolean> {
-	const raw = req.headers.get('Cookie')?.split(/;\s*/).find((c) => c.startsWith(`${COOKIE}=`))?.slice(COOKIE.length + 1);
-	const m = raw?.match(/^(\d{1,16})\.([0-9a-f]{64})$/);
-	if (!m || Number(m[1]) <= Date.now()) return false;
-	return crypto.subtle.verify('HMAC', await cookieKey(env), unhex(m[2]), new TextEncoder().encode(`${m[1]}.${await getSessionVersion(env)}`));
+// Returns the signed-in email ('' for a service token) when the Cf-Access-Jwt-Assertion header is valid, otherwise null.
+export async function verifyAccess(req: Request, access: Access): Promise<string | null> {
+	const parts = req.headers.get('Cf-Access-Jwt-Assertion')?.split('.');
+	if (parts?.length !== 3) return null;
+	try {
+		const json = (s: string) => JSON.parse(new TextDecoder().decode(unb64(s)));
+		const head = json(parts[0]);
+		const claims = json(parts[1]);
+		// Fixed algorithm, checked before any key is used: never alg=none or HS256.
+		if (head.alg !== 'RS256' || typeof head.kid !== 'string') return null;
+		const jwk = await signingKey(`${access.issuer}/cdn-cgi/access/certs`, head.kid);
+		if (!jwk) return null;
+		const key = await crypto.subtle.importKey('jwk', jwk, { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }, false, ['verify']);
+		if (!(await crypto.subtle.verify('RSASSA-PKCS1-v1_5', key, unb64(parts[2]), new TextEncoder().encode(`${parts[0]}.${parts[1]}`)))) return null;
+		const now = Date.now() / 1000;
+		const aud: unknown[] = Array.isArray(claims.aud) ? claims.aud : [claims.aud];
+		if (claims.iss !== access.issuer || !aud.includes(access.aud) || !(claims.exp > now) || (claims.nbf !== undefined && !(claims.nbf <= now))) return null;
+		return typeof claims.email === 'string' ? claims.email : '';
+	} catch {
+		return null; // malformed token, or the certs could not be fetched
+	}
 }

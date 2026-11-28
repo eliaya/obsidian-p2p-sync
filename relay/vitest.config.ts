@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { cloudflareTest, readD1Migrations } from '@cloudflare/vitest-plugin';
 import { defineConfig } from 'vitest/config';
@@ -16,8 +15,9 @@ export default defineConfig({
 					TEST_MIGRATIONS: migrations,
 					// 32 bytes of 0x01, base64
 					DB_ENC_KEY: 'AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=',
-					// SHA-256 hex of the admin token used in test/admin.test.ts
-					ADMIN_TOKEN_HASH: createHash('sha256').update('test-admin-token').digest('hex'),
+					// test/admin.test.ts signs its own Access tokens for this team and audience.
+					ACCESS_TEAM_DOMAIN: 'test.cloudflareaccess.com',
+					ACCESS_AUD: 'test-aud',
 				},
 			},
 		}),

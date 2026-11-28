@@ -31,12 +31,12 @@ Obsidian 1.8.7 以降が必要です。初回同期の前に Vault をバック�
 
 1. シークレットを生成します（Node.js が必要）:
    ```sh
-   node -e "const c=require('crypto'),t=c.randomBytes(32).toString('base64url');console.log('admin token:',t);console.log('ADMIN_TOKEN_HASH:',c.createHash('sha256').update(t).digest('hex'));console.log('DB_ENC_KEY:',c.randomBytes(32).toString('base64'))"
+   node -e "console.log('DB_ENC_KEY:',require('crypto').randomBytes(32).toString('base64'))"
    ```
-   **admin token** と **`DB_ENC_KEY`** はパスワードマネージャーに保存してください。`DB_ENC_KEY` を紛失すると、暗号化されたデータベースのカラムは二度と読めません。
+   `DB_ENC_KEY` はパスワードマネージャーに保存してください。紛失すると、暗号化されたデータベースのカラムは二度と読めません。
 2. ボタンをクリックし、Cloudflare にサインインして GitHub/GitLab を連携します。
-3. `DB_ENC_KEY` と `ADMIN_TOKEN_HASH` を貼り付けてデプロイします（admin token そのものは貼らない）。
-4. Worker の URL を開き、admin token でサインインします。
+3. `DB_ENC_KEY` を貼り付けてデプロイします。
+4. [ダッシュボードのサインイン](#ダッシュボードのサインインcloudflare-access)を設定します。
 
 以降、新しいリポジトリへのプッシュで自動再デプロイされます。ビルドログで D1 マイグレーションの権限エラーが出たら、Workers Builds の API トークンに「D1 Edit」を付与するか、`npx wrangler d1 migrations apply DB --remote` を一度実行して再試行してください。
 
@@ -53,7 +53,27 @@ Node.js 22.12 以降とこのリポジトリのクローンが必要です。
    npm run setup          # D1・R2・シークレットを作成。--dry-run で確認のみ
    npm run deploy:local   # build, typecheck, test, migrate, deploy, check /health
    ```
-   **admin token は一度だけ表示されます。** 置き換えるには `npm run setup -- --rotate-admin-token`。
+   続けてダッシュボードのサインインを設定します（下記）。
+
+## ダッシュボードのサインイン（Cloudflare Access）
+
+ダッシュボード自体にはパスワードがありません。Cloudflare Access がメールでワンタイム PIN を送り、Worker はすべての管理 API 呼び出しで Access のトークンを検証します。デバイスには影響しません。
+
+1. Cloudflare ダッシュボードで Zero Trust を開き、組織を作成します（チーム名を決める）。Free プランで足りますが、オンボーディングでは支払い情報の入力が求められます。
+2. Zero Trust > Integrations > Identity providers > Add > **One-time PIN**。
+3. Zero Trust > Access controls > Applications > Add > **Self-hosted**。宛先は Worker のホスト名とパス `api/admin/*`（例: `peer-vault-relay.<account>.workers.dev/api/admin/*`）。ポリシーは **Allow**、Include の **Emails** に自分のアドレス。
+4. アプリケーションの **AUD tag**（Additional settings）をコピーし、Worker に 2 つのシークレットを設定します（Settings > Variables and Secrets で種類を Secret にしても可）:
+   ```sh
+   cd relay
+   npx wrangler secret put ACCESS_TEAM_DOMAIN   # <team>.cloudflareaccess.com
+   npx wrangler secret put ACCESS_AUD           # AUD tag
+   ```
+5. Worker の URL を開き、「Cloudflare Access でサインイン」を選びます。
+
+- 保護するのは `/api/admin/*` だけです。Worker 自体の Access スイッチは**オンにしない**でください。全パスが対象になり、デバイスの WebSocket 接続が拒否されます。
+- Include ルールに `Login Methods: One-time PIN` を使わないでください。メールアドレスを持つ誰もが入れてしまいます。
+- 2 つのシークレットが揃うまで、管理 API はすべて拒否されます（`access_not_configured`）。アプリケーションに `workers.dev` のホスト名を指定できない場合は、Worker にカスタムドメインを追加してそちらを使います。
+- **admin token からの移行:** 手順 1〜4 が終わるまでダッシュボードは使えませんが、デバイスの同期は続きます。旧シークレット `ADMIN_TOKEN_HASH` は使われないため削除して構いません。
 
 ## 初回の利用
 
@@ -71,7 +91,7 @@ iPhone などの新しいデバイスは、空の Vault にコミュニティプ
 - **暗号化されるもの:** ノートの内容、ファイルパス、WebRTC シグナリング。Vault キーはデバイスから出ません。
 - **リレーが見られるもの:** ルームのハッシュ、デバイスの公開鍵と IP、接続時刻、バンドルのサイズと時刻、ダッシュボードで入力したラベルと設定。
 - **Vault キーがアクセスキーです。** セットアップコード・QR・リンクはパスワードと同様に扱ってください。デバイスを `revoked` にしてもキーは失効しないため、紛失時は新しい Vault キーで全デバイスを再ペアリングしてください。
-- メールボックスバンドルは、全デバイスが取得するか有効期限（デフォルト 30 日）まで R2 に保管されます。admin token はハッシュのみ保存されます。
+- メールボックスバンドルは、全デバイスが取得するか有効期限（デフォルト 30 日）まで R2 に保管されます。ダッシュボードは Cloudflare Access で保護され、リレーは管理者パスワードを保存しません。
 
 ## ネットワーク使用に関する開示
 
@@ -91,9 +111,9 @@ iPhone などの新しいデバイスは、空の Vault にコミュニティプ
 ```sh
 # relay
 cd relay
-printf 'DB_ENC_KEY=%s\nADMIN_TOKEN_HASH=%s\n' "$(openssl rand -base64 32)" "$(printf 'dev-token' | shasum -a 256 | cut -d' ' -f1)" > .dev.vars
+printf 'DB_ENC_KEY=%s\n' "$(openssl rand -base64 32)" > .dev.vars
 npm run db:migrate:local
-npm run dev            # http://localhost:8787, sign in with "dev-token"
+npm run dev            # http://localhost:8787（ダッシュボードのサインインは Cloudflare Access が必要なため、デプロイ後のみ）
 npm test && npm run typecheck
 
 # dashboard

@@ -31,12 +31,12 @@
 
 1. 生成密钥（需要 Node.js）：
    ```sh
-   node -e "const c=require('crypto'),t=c.randomBytes(32).toString('base64url');console.log('admin token:',t);console.log('ADMIN_TOKEN_HASH:',c.createHash('sha256').update(t).digest('hex'));console.log('DB_ENC_KEY:',c.randomBytes(32).toString('base64'))"
+   node -e "console.log('DB_ENC_KEY:',require('crypto').randomBytes(32).toString('base64'))"
    ```
-   请将 **admin token** 和 **`DB_ENC_KEY`** 保存到密码管理器中。如果 `DB_ENC_KEY` 丢失，加密的数据库列将永远无法再被读取。
+   请将 `DB_ENC_KEY` 保存到密码管理器中。如果丢失，加密的数据库列将永远无法再被读取。
 2. 点击按钮，登录 Cloudflare 并连接 GitHub/GitLab。
-3. 粘贴 `DB_ENC_KEY` 和 `ADMIN_TOKEN_HASH`（不是 admin token 本身）后部署。
-4. 打开 Worker 网址，使用 admin token 登录。
+3. 粘贴 `DB_ENC_KEY` 后部署。
+4. 设置[管理面板登录](#管理面板登录cloudflare-access)。
 
 之后向新仓库推送会自动重新部署。如果构建日志在 D1 迁移步骤中显示权限错误，请为 Workers Builds 的 API 令牌授予 "D1 Edit" 权限，或者先运行一次 `npx wrangler d1 migrations apply DB --remote` 再重试。
 
@@ -53,7 +53,27 @@
    npm run setup          # 创建 D1、R2 和密钥；--dry-run 只列出内容
    npm run deploy:local   # build, typecheck, test, migrate, deploy, check /health
    ```
-   **admin token 只会输出一次。** 要替换请运行 `npm run setup -- --rotate-admin-token`。
+   然后设置管理面板登录（见下文）。
+
+## 管理面板登录（Cloudflare Access）
+
+管理面板本身没有密码：Cloudflare Access 会把一次性 PIN 码发到你的邮箱，Worker 在每次管理 API 调用时验证 Access 的令牌。设备不受影响。
+
+1. 在 Cloudflare 控制台打开 Zero Trust，创建组织（选择一个团队名称）。免费套餐即可，但注册流程仍会要求填写付款信息。
+2. Zero Trust > Integrations > Identity providers > Add > **One-time PIN**。
+3. Zero Trust > Access controls > Applications > Add > **Self-hosted**。目标填 Worker 的主机名加路径 `api/admin/*`（例如 `peer-vault-relay.<account>.workers.dev/api/admin/*`）。策略选 **Allow**，Include 的 **Emails** 填你的邮箱。
+4. 复制该应用的 **AUD tag**（Additional settings），在 Worker 上设置两个 secret（也可在 Settings > Variables and Secrets 中以 Secret 类型添加）：
+   ```sh
+   cd relay
+   npx wrangler secret put ACCESS_TEAM_DOMAIN   # <team>.cloudflareaccess.com
+   npx wrangler secret put ACCESS_AUD           # AUD tag
+   ```
+5. 打开 Worker 网址，选择“使用 Cloudflare Access 登录”。
+
+- 只保护 `/api/admin/*`。**不要**打开 Worker 自身的 Access 开关：它会覆盖所有路径，并拦截设备的 WebSocket 连接。
+- Include 规则不要使用 `Login Methods: One-time PIN`：这会让任何有邮箱的人都能进入。
+- 两个 secret 都设置之前，所有管理 API 调用都会被拒绝（`access_not_configured`）。如果应用不接受 `workers.dev` 主机名，请为 Worker 添加自定义域名并改用该域名。
+- **从 admin token 升级：**完成步骤 1–4 之前无法使用管理面板，但设备会继续同步。旧的 `ADMIN_TOKEN_HASH` secret 已不再使用，可以删除。
 
 ## 首次使用
 
@@ -71,7 +91,7 @@ iPhone 等新设备只需新建一个空笔记库，并从 Community plugins 安
 - **加密的内容：** 笔记内容、文件路径和 WebRTC 信令。笔记库密钥不会离开您的设备。
 - **中继服务能看到：** 房间哈希、设备公钥和 IP、连接时间、数据包的大小和时间，以及您在管理面板中输入的标签和设置。
 - **笔记库密钥就是访问密钥。** 请将设置码、二维码和链接视同密码。撤销设备并不会撤销密钥，设备丢失时请生成新的笔记库密钥并重新配对所有设备。
-- 邮箱数据包保存在 R2 中，直到所有设备都已获取或过期（默认 30 天）。Admin token 只存储 SHA-256 哈希。
+- 邮箱数据包保存在 R2 中，直到所有设备都已获取或过期（默认 30 天）。管理面板由 Cloudflare Access 保护，中继服务不存储任何管理员密码。
 
 ## 网络使用声明
 
@@ -91,9 +111,9 @@ iPhone 等新设备只需新建一个空笔记库，并从 Community plugins 安
 ```sh
 # relay
 cd relay
-printf 'DB_ENC_KEY=%s\nADMIN_TOKEN_HASH=%s\n' "$(openssl rand -base64 32)" "$(printf 'dev-token' | shasum -a 256 | cut -d' ' -f1)" > .dev.vars
+printf 'DB_ENC_KEY=%s\n' "$(openssl rand -base64 32)" > .dev.vars
 npm run db:migrate:local
-npm run dev            # http://localhost:8787，使用 "dev-token" 登录
+npm run dev            # http://localhost:8787（管理面板登录需要 Cloudflare Access，仅部署后可用）
 npm test && npm run typecheck
 
 # 管理面板

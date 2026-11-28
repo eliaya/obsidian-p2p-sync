@@ -31,12 +31,12 @@
 
 1. 產生密鑰（需要 Node.js）：
    ```sh
-   node -e "const c=require('crypto'),t=c.randomBytes(32).toString('base64url');console.log('admin token:',t);console.log('ADMIN_TOKEN_HASH:',c.createHash('sha256').update(t).digest('hex'));console.log('DB_ENC_KEY:',c.randomBytes(32).toString('base64'))"
+   node -e "console.log('DB_ENC_KEY:',require('crypto').randomBytes(32).toString('base64'))"
    ```
-   請將**管理員權杖（admin token）**與 **`DB_ENC_KEY`** 存放在密碼管理工具中。若遺失 `DB_ENC_KEY`，加密的資料庫欄位將永遠無法再讀取。
+   請將 `DB_ENC_KEY` 存放在密碼管理工具中。若遺失，加密的資料庫欄位將永遠無法再讀取。
 2. 點選按鈕，登入 Cloudflare 並連結 GitHub/GitLab。
-3. 貼上 `DB_ENC_KEY` 與 `ADMIN_TOKEN_HASH`（不是管理員權杖本身）後部署。
-4. 開啟 Worker 網址，以管理員權杖登入。
+3. 貼上 `DB_ENC_KEY` 後部署。
+4. 設定[管理介面登入](#管理介面登入cloudflare-access)。
 
 之後推送到新儲存庫會自動重新部署。若建置記錄在 D1 遷移步驟顯示權限錯誤，請授予 Workers Builds API 權杖「D1 Edit」權限，或先執行一次 `npx wrangler d1 migrations apply DB --remote` 再重試。
 
@@ -53,7 +53,27 @@
    npm run setup          # 建立 D1、R2 與密鑰；--dry-run 只列出內容
    npm run deploy:local   # build, typecheck, test, migrate, deploy, check /health
    ```
-   **管理員權杖只會顯示一次。** 要替換請執行 `npm run setup -- --rotate-admin-token`。
+   接著設定管理介面登入（見下方）。
+
+## 管理介面登入（Cloudflare Access）
+
+管理介面本身沒有密碼：Cloudflare Access 會寄一次性 PIN 碼到你的電子郵件，Worker 在每次管理 API 呼叫時驗證 Access 的權杖。裝置不受影響。
+
+1. 在 Cloudflare 儀表板開啟 Zero Trust，建立組織（選一個團隊名稱）。免費方案即可，但註冊流程仍會要求輸入付款資訊。
+2. Zero Trust > Integrations > Identity providers > Add > **One-time PIN**。
+3. Zero Trust > Access controls > Applications > Add > **Self-hosted**。目的地填 Worker 的主機名稱加路徑 `api/admin/*`（例如 `peer-vault-relay.<account>.workers.dev/api/admin/*`）。政策選 **Allow**，Include 的 **Emails** 填你的信箱。
+4. 複製該應用程式的 **AUD tag**（Additional settings），在 Worker 設定兩個 secret（也可在 Settings > Variables and Secrets 以 Secret 類型新增）：
+   ```sh
+   cd relay
+   npx wrangler secret put ACCESS_TEAM_DOMAIN   # <team>.cloudflareaccess.com
+   npx wrangler secret put ACCESS_AUD           # AUD tag
+   ```
+5. 開啟 Worker 網址，選擇「以 Cloudflare Access 登入」。
+
+- 只保護 `/api/admin/*`。**不要**開啟 Worker 本身的 Access 開關：它會涵蓋所有路徑，並擋下裝置的 WebSocket 連線。
+- Include 規則不可使用 `Login Methods: One-time PIN`：這會讓任何有電子郵件的人都能進入。
+- 兩個 secret 都設定之前，所有管理 API 呼叫都會被拒絕（`access_not_configured`）。若應用程式不接受 `workers.dev` 主機名稱，請為 Worker 加上自訂網域並改用該網域。
+- **從管理員權杖升級：**完成步驟 1–4 之前無法使用管理介面，但裝置會繼續同步。舊的 `ADMIN_TOKEN_HASH` secret 已不再使用，可以刪除。
 
 ## 初次使用
 
@@ -71,7 +91,7 @@ iPhone 等新裝置只需建立空的 Vault，並從社群外掛安裝本外掛�
 - **加密的內容：** 筆記內容、檔案路徑與 WebRTC 訊號交換。Vault 金鑰不會離開你的裝置。
 - **中繼伺服器看得到：** 房間雜湊值、裝置公開金鑰與 IP、連線時間、資料包的大小與時間，以及你在管理介面輸入的名稱與設定。
 - **Vault 金鑰就是存取金鑰。** 請將設定碼、QR 碼與連結視同密碼。停用裝置不會撤銷金鑰，裝置遺失時請產生新的 Vault 金鑰並重新配對所有裝置。
-- 信箱資料包會保存在 R2，直到所有裝置都取回或過期（預設 30 天）。管理員權杖只儲存 SHA-256 雜湊值。
+- 信箱資料包會保存在 R2，直到所有裝置都取回或過期（預設 30 天）。管理介面由 Cloudflare Access 保護，中繼伺服器不儲存任何管理員密碼。
 
 ## 網路使用聲明
 
@@ -91,9 +111,9 @@ iPhone 等新裝置只需建立空的 Vault，並從社群外掛安裝本外掛�
 ```sh
 # relay
 cd relay
-printf 'DB_ENC_KEY=%s\nADMIN_TOKEN_HASH=%s\n' "$(openssl rand -base64 32)" "$(printf 'dev-token' | shasum -a 256 | cut -d' ' -f1)" > .dev.vars
+printf 'DB_ENC_KEY=%s\n' "$(openssl rand -base64 32)" > .dev.vars
 npm run db:migrate:local
-npm run dev            # http://localhost:8787，以 "dev-token" 登入
+npm run dev            # http://localhost:8787（管理介面登入需要 Cloudflare Access，僅部署後可用）
 npm test && npm run typecheck
 
 # 管理介面

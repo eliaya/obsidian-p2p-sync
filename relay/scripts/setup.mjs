@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 // One-time, re-runnable setup: D1, R2 (+ lifecycle), Worker secrets. See README "Deploy".
-// Usage: node scripts/setup.mjs [--yes] [--dry-run] [--rotate-admin-token] [--self-test]
+// Usage: node scripts/setup.mjs [--yes] [--dry-run] [--self-test]
 import { spawnSync } from 'node:child_process'
-import { createHash, randomBytes } from 'node:crypto'
+import { randomBytes } from 'node:crypto'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { createInterface } from 'node:readline/promises'
@@ -115,7 +115,6 @@ function wrangler(wargs, { input = '' } = {}, env) {
 async function main() {
 	if (args.has('--self-test')) return selfTest()
 	const dry = args.has('--dry-run')
-	const rotate = args.has('--rotate-admin-token')
 	const env = loadEnv()
 	if (!env.CLOUDFLARE_API_TOKEN || !env.CLOUDFLARE_ACCOUNT_ID) {
 		console.error(NO_CREDS)
@@ -132,9 +131,6 @@ async function main() {
 		`R2: use bucket "${bucket}" if it exists, else create it`,
 		`R2: lifecycle rule "${LIFECYCLE_RULE}" (delete objects ${EXPIRE_DAYS} days after creation) unless already present`,
 		`Secret DB_ENC_KEY on Worker "${worker}": generate 32 random bytes (base64) ONLY if not already set; never overwritten`,
-		rotate
-			? `Secret ADMIN_TOKEN_HASH: generate a NEW admin token and overwrite the stored hash (--rotate-admin-token)`
-			: `Secret ADMIN_TOKEN_HASH: generate an admin token and store its SHA-256 hex, only if not already set`,
 		`Setting a secret on a Worker that does not exist yet creates an empty placeholder Worker "${worker}" (no code is deployed)`,
 	]
 	console.log('Planned actions (account ' + env.CLOUDFLARE_ACCOUNT_ID + '):')
@@ -202,23 +198,18 @@ async function main() {
 		fail('secret list failed:\n' + (ls.err || ls.out).trim(), done)
 	} // else: Worker not found yet, so no secrets exist
 	const toSet = {}
-	let adminToken = ''
 	if (existing.includes('DB_ENC_KEY')) done.push('secret DB_ENC_KEY already set; left untouched')
 	else toSet.DB_ENC_KEY = randomBytes(32).toString('base64')
-	if (existing.includes('ADMIN_TOKEN_HASH') && !rotate) done.push('secret ADMIN_TOKEN_HASH already set; left untouched')
-	else {
-		adminToken = randomBytes(32).toString('base64url')
-		toSet.ADMIN_TOKEN_HASH = createHash('sha256').update(adminToken).digest('hex')
-	}
 	if (Object.keys(toSet).length) {
 		run('secret bulk', ['secret', 'bulk'], { input: JSON.stringify(toSet) }) // values go through stdin only
 		done.push(`secrets set: ${Object.keys(toSet).join(', ')}`)
 	}
 	console.log(done.slice(n0).join('\n'))
 
-	if (adminToken) {
-		console.log(`\n==== ADMIN TOKEN (shown once; not stored anywhere) ====\n${adminToken}\n======================================================\nSave it in your password manager now. You need it to log in to the dashboard.`)
-	}
+	const access = ['ACCESS_TEAM_DOMAIN', 'ACCESS_AUD'].filter((k) => !existing.includes(k))
+	if (access.length)
+		console.log(`\nThe dashboard signs in through Cloudflare Access (one-time PIN). After deploying, create the Access application
+(README, "Dashboard sign-in"), then set: ${access.map((k) => `npx wrangler secret put ${k}`).join(' && ')}`)
 	console.log('\nSetup finished. Next: npm run deploy:local')
 }
 

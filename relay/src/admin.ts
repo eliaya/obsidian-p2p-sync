@@ -1,8 +1,8 @@
-import { checkAdminToken, clearCookie, hasSession, sessionCookie } from './auth';
-import { audit, bumpSessionVersion, decrypt, deleteSetting, encrypt, getSettings, peerHash, roomHash, setSetting, validSettings } from './db';
+import { accessConfig, verifyAccess } from './auth';
+import { audit, decrypt, deleteSetting, encrypt, getSettings, peerHash, roomHash, setSetting, validSettings } from './db';
 
 const err = (error: string, status: number) => Response.json({ error }, { status });
-const noContent = (headers?: HeadersInit) => new Response(null, { status: 204, headers });
+const noContent = () => new Response(null, { status: 204 });
 const body = async (req: Request): Promise<Record<string, unknown> | null> => {
 	const b = await req.json().catch(() => null);
 	return b && typeof b === 'object' && !Array.isArray(b) ? (b as Record<string, unknown>) : null;
@@ -30,19 +30,21 @@ export async function handleAdmin(req: Request, env: Env): Promise<Response> {
 	const mutating = req.method !== 'GET' && req.method !== 'HEAD';
 	const json = req.headers.get('Content-Type')?.split(';')[0].trim().toLowerCase() === 'application/json';
 
-	if (path === '/login' && req.method === 'POST') {
-		if (!json) return err('unsupported_media_type', 415);
-		if (!(await checkAdminToken(env, (await body(req))?.token))) return err('unauthorized', 401);
-		await audit(env, 'admin_login', null, null);
-		return noContent({ 'Set-Cookie': await sessionCookie(env) });
-	}
-	if (!(await hasSession(req, env))) return err('unauthorized', 401);
-	if (mutating && !json) return err('unsupported_media_type', 415);
+	const access = accessConfig(env);
+	const user = access ? await verifyAccess(req, access) : null; // email, or null when not signed in through Access
 
-	if (path === '/logout' && req.method === 'POST') {
-		await bumpSessionVersion(env); // invalidates every cookie issued so far
-		return noContent({ 'Set-Cookie': clearCookie });
+	// The sign-in button navigates here, so Access asks for the one-time PIN first; answer with a redirect, never JSON.
+	if (path === '/login' && req.method === 'GET') {
+		if (user !== null) await audit(env, 'admin_login', null, null);
+		const to = url.searchParams.get('redirect') ?? '';
+		const back = user === null ? `/sign-in?error=${access ? 'unauthorized' : 'access_not_configured'}` : /^\/(?![/\\])/.test(to) ? to : '/'; // same-origin paths only
+		return new Response(null, { status: 302, headers: { Location: back } });
 	}
+	if (!access) return err('access_not_configured', 503);
+	// Access owns the session: its logout ends it for every application of the team.
+	if (path === '/logout' && req.method === 'GET') return Response.redirect(`${access.issuer}/cdn-cgi/access/logout`, 302);
+	if (user === null) return err('unauthorized', 401);
+	if (mutating && !json) return err('unsupported_media_type', 415);
 
 	if (path === '/overview' && req.method === 'GET') {
 		const [p, m] = await env.DB.batch<Record<string, number>>([
@@ -125,6 +127,7 @@ export async function handleAdmin(req: Request, env: Env): Promise<Response> {
 	}
 
 	if (path === '/settings' && req.method === 'GET') {
+		// session_version: left in the table by relays from before Cloudflare Access.
 		const { turn_api_token, session_version: _, ...rest } = await getSettings(env);
 		return Response.json({ ...rest, turn_api_token_set: typeof turn_api_token === 'string' });
 	}

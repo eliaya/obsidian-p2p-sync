@@ -31,12 +31,12 @@ Requires Obsidian 1.8.7 or newer. Back up your vault before the first sync.
 
 1. Generate the secrets (needs Node.js):
    ```sh
-   node -e "const c=require('crypto'),t=c.randomBytes(32).toString('base64url');console.log('admin token:',t);console.log('ADMIN_TOKEN_HASH:',c.createHash('sha256').update(t).digest('hex'));console.log('DB_ENC_KEY:',c.randomBytes(32).toString('base64'))"
+   node -e "console.log('DB_ENC_KEY:',require('crypto').randomBytes(32).toString('base64'))"
    ```
-   Save the **admin token** and **`DB_ENC_KEY`** in a password manager. If `DB_ENC_KEY` is lost, the encrypted database columns can never be read again.
+   Save `DB_ENC_KEY` in a password manager. If it is lost, the encrypted database columns can never be read again.
 2. Click the button, sign in to Cloudflare and connect GitHub/GitLab.
-3. Paste `DB_ENC_KEY` and `ADMIN_TOKEN_HASH` (not the admin token itself) and deploy.
-4. Open the Worker URL and sign in with the admin token.
+3. Paste `DB_ENC_KEY` and deploy.
+4. Set up [dashboard sign-in](#dashboard-sign-in-cloudflare-access).
 
 Later pushes to the new repository redeploy automatically. If the build log shows a D1 migration permission error, give the Workers Builds API token "D1 Edit", or run `npx wrangler d1 migrations apply DB --remote` once and retry.
 
@@ -53,7 +53,27 @@ Needs Node.js 22.12 or newer and a clone of this repository.
    npm run setup          # creates D1, R2 and secrets; --dry-run only lists them
    npm run deploy:local   # build, typecheck, test, migrate, deploy, check /health
    ```
-   **The admin token is printed once.** Replace it with `npm run setup -- --rotate-admin-token`.
+   Then set up dashboard sign-in (below).
+
+## Dashboard sign-in (Cloudflare Access)
+
+The dashboard has no password of its own: Cloudflare Access emails you a one-time PIN, and the Worker checks the Access token on every admin call. Devices are not affected.
+
+1. In the Cloudflare dashboard, open Zero Trust and create your organization (choose a team name). The Free plan is enough, but onboarding still asks for payment details.
+2. Zero Trust > Integrations > Identity providers > Add > **One-time PIN**.
+3. Zero Trust > Access controls > Applications > Add > **Self-hosted**. Destination: the Worker's hostname with the path `api/admin/*` (for example `peer-vault-relay.<account>.workers.dev/api/admin/*`). Policy: **Allow**, Include **Emails** = your address.
+4. Copy the application's **AUD tag** (Additional settings) and set two secrets on the Worker (or under Settings > Variables and Secrets, type Secret):
+   ```sh
+   cd relay
+   npx wrangler secret put ACCESS_TEAM_DOMAIN   # <team>.cloudflareaccess.com
+   npx wrangler secret put ACCESS_AUD           # AUD tag
+   ```
+5. Open the Worker URL and select "Sign in with Cloudflare Access".
+
+- Protect only `/api/admin/*`. Do **not** turn on the Access switch on the Worker itself: it covers every path and blocks the devices' WebSocket connections.
+- Never use `Login Methods: One-time PIN` as an Include rule: it lets anyone with an email address in.
+- Until both secrets are set, every admin call is refused (`access_not_configured`). If the application does not accept the `workers.dev` hostname, add a Custom Domain to the Worker and use that.
+- **Upgrading from the admin token:** the dashboard stays locked until steps 1–4 are done; devices keep syncing. The old `ADMIN_TOKEN_HASH` secret is unused and can be deleted.
 
 ## First use
 
@@ -71,7 +91,7 @@ Commands: Sync now, Show sync status, View file history, Restore a deleted file.
 - **Encrypted:** note content, file paths and WebRTC signalling. The vault key never leaves your devices.
 - **Visible to the relay:** room hash, device public keys and IPs, connection times, bundle sizes and times, and the labels and settings you enter in the dashboard.
 - **The vault key is the access key.** Treat the setup code, QR code and link like a password. Revoking a device does not revoke the key, so if a device is lost, generate a new vault key and pair every device again.
-- Mailbox bundles stay in R2 until every device has fetched them or they expire (default 30 days). Only the SHA-256 hash of the admin token is stored.
+- Mailbox bundles stay in R2 until every device has fetched them or they expire (default 30 days). The dashboard is behind Cloudflare Access; the relay stores no admin password.
 
 ## Network use disclosure
 
@@ -91,9 +111,9 @@ Run `npm install` in `relay/`, `relay/web/` and `plugin/` (Node.js 22.12 or newe
 ```sh
 # relay
 cd relay
-printf 'DB_ENC_KEY=%s\nADMIN_TOKEN_HASH=%s\n' "$(openssl rand -base64 32)" "$(printf 'dev-token' | shasum -a 256 | cut -d' ' -f1)" > .dev.vars
+printf 'DB_ENC_KEY=%s\n' "$(openssl rand -base64 32)" > .dev.vars
 npm run db:migrate:local
-npm run dev            # http://localhost:8787, sign in with "dev-token"
+npm run dev            # http://localhost:8787 (dashboard sign-in needs Cloudflare Access, so only when deployed)
 npm test && npm run typecheck
 
 # dashboard

@@ -4,23 +4,39 @@
 //                               listening, launch Chromium, run every scenario, print the results JSON.
 // Env: PVS_CHROME   Chromium/Chrome executable (default: newest Playwright Chromium in the cache)
 //      PVS_RELAY    relay origin (default http://localhost:8787)
-//      PVS_ADMIN    admin token (default dev-admin-token, the one in relay/.dev.vars)
 //      PVS_OUT      results file (default <tmp>/pvs-e2e-results.json)
 //      PVS_ONLY     comma-separated scenario names to run (s1_pending and m_p2p_connect always run)
 // Exit code 0 only when every scenario that ran passed. The relay-restart scenario needs the relay
-// started by this script; it is skipped when one was already running.
+// started by this script; it is skipped when one was already running. Admin calls need a relay
+// that trusts the stand-in for Cloudflare Access below (the one this script starts does).
 import { execFileSync, spawn } from 'node:child_process';
+import { createSign, generateKeyPairSync } from 'node:crypto';
 import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 const HERE = new URL('.', import.meta.url).pathname;
 const RELAY_DIR = join(HERE, '../../relay');
 const RELAY = process.env.PVS_RELAY ?? 'http://localhost:8787';
-const ADMIN = process.env.PVS_ADMIN ?? 'dev-admin-token';
 const OUT = process.env.PVS_OUT ?? join(tmpdir(), 'pvs-e2e-results.json');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const log = (...a) => console.error(`[e2e ${new Date().toISOString().slice(11, 19)}]`, ...a);
+
+// ---------- Cloudflare Access stand-in ----------
+
+// Serves a signing key at <team>/cdn-cgi/access/certs and signs the admin token, as Access would.
+const ACCESS = 'http://127.0.0.1:8788';
+const ACCESS_AUD = 'e2e-aud';
+function fakeAccess() {
+	const { privateKey, publicKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
+	const jwk = { ...publicKey.export({ format: 'jwk' }), kid: 'e2e', alg: 'RS256', use: 'sig' };
+	const server = createServer((_req, res) => res.setHeader('Content-Type', 'application/json').end(JSON.stringify({ keys: [jwk] }))).listen(8788, '127.0.0.1').unref(); // never keeps the run alive
+	const b64 = (o) => Buffer.from(JSON.stringify(o)).toString('base64url');
+	const now = Math.floor(Date.now() / 1000);
+	const data = `${b64({ alg: 'RS256', kid: 'e2e' })}.${b64({ iss: ACCESS, aud: [ACCESS_AUD], email: 'e2e@example.com', iat: now, exp: now + 6 * 3600 })}`;
+	return { server, jwt: `${data}.${createSign('RSA-SHA256').update(data).sign(privateKey).toString('base64url')}` };
+}
 
 // ---------- browser ----------
 
@@ -98,7 +114,8 @@ const healthy = () =>
 		.catch(() => false);
 
 async function startRelay() {
-	const p = spawn('npx', ['wrangler', 'dev', '--port', '8787'], { cwd: RELAY_DIR, stdio: 'ignore', detached: true });
+	const vars = [`ACCESS_TEAM_DOMAIN:${ACCESS}`, `ACCESS_AUD:${ACCESS_AUD}`].flatMap((v) => ['--var', v]);
+	const p = spawn('npx', ['wrangler', 'dev', '--port', '8787', ...vars], { cwd: RELAY_DIR, stdio: 'ignore', detached: true });
 	for (let i = 0; i < 120 && !(await healthy()); i++) await sleep(500);
 	if (!(await healthy())) throw new Error('wrangler dev did not come up');
 	return p;
@@ -147,6 +164,7 @@ function tabs(cdp) {
 
 async function main() {
 	execFileSync('node', [join(HERE, 'build.mjs')], { stdio: 'inherit' });
+	const access = fakeAccess();
 	let relayProc = null;
 	if (!(await healthy())) {
 		log('starting wrangler dev on 8787');
@@ -157,6 +175,7 @@ async function main() {
 	cleanup = async () => {
 		await cdp.close().catch(() => undefined);
 		if (relayProc) await stopRelay(relayProc);
+		access.server.close();
 	};
 	const { open, ev, until, close } = tabs(cdp);
 	const results = {};
@@ -180,7 +199,7 @@ async function main() {
 	await admin(async (t) => {
 		await e2e.admin.login(t);
 		await e2e.admin.settings({ require_approval: true });
-	}, ADMIN);
+	}, access.jwt);
 	const key = await admin(() => e2e.newKey());
 	const url = (name) => `${RELAY}/e2e/?device=${name}&key=${key}`;
 	const dev = {};

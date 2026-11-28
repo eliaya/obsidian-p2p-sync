@@ -1,3 +1,5 @@
-# Secrets for the Worker. The Deploy to Cloudflare button asks for these; for local `wrangler dev`, copy to .dev.vars.
+# Secrets for the Worker. The Deploy to Cloudflare button asks for DB_ENC_KEY; for local `wrangler dev`, copy to .dev.vars.
 DB_ENC_KEY=
-ADMIN_TOKEN_HASH=
+# Dashboard sign-in through Cloudflare Access, set after deploy (README "Dashboard sign-in"). Not needed locally.
+# ACCESS_TEAM_DOMAIN=
+# ACCESS_AUD=

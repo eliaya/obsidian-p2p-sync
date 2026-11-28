@@ -1,9 +1,6 @@
 import { useState } from 'react'
-import { useMutation } from '@tanstack/react-query'
-import { useRouter } from '@tanstack/react-router'
 import { LogOut } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
-import { api, queryClient } from '@/lib/api'
 import { useLayout } from '@/context/layout-provider'
 import {
   Sidebar,
@@ -40,15 +37,7 @@ export function AppSidebar() {
 
 function SignOut() {
   const { t } = useTranslation()
-  const router = useRouter()
   const [open, setOpen] = useState(false)
-  const logout = useMutation({
-    mutationFn: () => api('/api/admin/logout', { method: 'POST', body: {} }),
-    onSuccess: () => {
-      queryClient.clear()
-      void router.navigate({ to: '/sign-in' })
-    },
-  })
   return (
     <SidebarMenu>
       <SidebarMenuItem>
@@ -63,8 +52,8 @@ function SignOut() {
         title={t('logout.title')}
         desc={t('logout.description')}
         confirmText={t('logout.confirm')}
-        isLoading={logout.isPending}
-        handleConfirm={() => logout.mutate()}
+        // A page load, not a fetch: the relay hands over to the Cloudflare Access logout.
+        handleConfirm={() => window.location.assign('/api/admin/logout')}
       />
     </SidebarMenu>
   )

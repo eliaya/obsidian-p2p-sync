@@ -347,16 +347,20 @@ function control() {
 	};
 	show();
 	const J = { 'Content-Type': 'application/json' };
+	// The token run.mjs signs as its stand-in for Cloudflare Access, sent the way Access forwards it.
+	let accessJwt = '';
+	const auth = () => ({ 'Cf-Access-Jwt-Assertion': accessJwt });
 	const admin = {
-		async login(token = 'dev-admin-token') {
-			const r = await fetch('/api/admin/login', { method: 'POST', headers: J, body: JSON.stringify({ token }) });
-			if (r.status !== 204) throw new Error(`login ${r.status}`);
+		async login(jwt: string) {
+			accessJwt = jwt;
+			const r = await fetch('/api/admin/overview', { headers: auth() });
+			if (r.status !== 200) throw new Error(`login ${r.status}`);
 		},
 		async get(path: string) {
-			return (await fetch(`/api/admin${path}`)).json();
+			return (await fetch(`/api/admin${path}`, { headers: auth() })).json();
 		},
 		async send(path: string, method: string, body: unknown) {
-			const r = await fetch(`/api/admin${path}`, { method, headers: J, body: JSON.stringify(body) });
+			const r = await fetch(`/api/admin${path}`, { method, headers: { ...J, ...auth() }, body: JSON.stringify(body) });
 			if (!r.ok) throw new Error(`${method} ${path} ${r.status}`);
 		},
 		async peers(): Promise<{ id: string; peerId: string; status: string; online: boolean }[]> {

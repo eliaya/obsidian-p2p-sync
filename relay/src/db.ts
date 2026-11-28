@@ -8,8 +8,8 @@ export const unb64 = (s: string) => Uint8Array.from(atob(s.replace(/-/g, '+').re
 export const hex = (b: ArrayBuffer) => [...new Uint8Array(b)].map((x) => x.toString(16).padStart(2, '0')).join('');
 
 // One HKDF per purpose; DB_ENC_KEY is high-entropy, so a single extract/expand is enough.
-// Add a purpose by adding a case to `Purpose` and calling derive(). 'cookie' signs the admin session.
-type Purpose = 'enc' | 'mac' | 'cookie';
+// Add a purpose by adding a case to `Purpose` and calling derive().
+type Purpose = 'enc' | 'mac';
 // Cached per isolate; the key includes DB_ENC_KEY so a changed secret (tests) never reuses a stale key.
 const keys = new Map<string, Promise<CryptoKey>>();
 export const derive = (env: Env, purpose: Purpose) => {
@@ -70,15 +70,6 @@ export async function setSetting(env: Env, key: string, value: unknown) {
 	await env.DB.prepare('INSERT INTO settings (key, value_enc) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value_enc = excluded.value_enc')
 		.bind(key, await encrypt(env, JSON.stringify(value)))
 		.run();
-}
-
-// Admin session version (encrypted like any setting, but not in RULES, so the API cannot touch it).
-export async function getSessionVersion(env: Env): Promise<number> {
-	const row = await env.DB.prepare("SELECT value_enc FROM settings WHERE key = 'session_version'").first<{ value_enc: string }>();
-	return row ? JSON.parse(await decrypt(env, row.value_enc)) : 0;
-}
-export async function bumpSessionVersion(env: Env) {
-	await setSetting(env, 'session_version', (await getSessionVersion(env)) + 1);
 }
 
 export async function deleteSetting(env: Env, key: string) {

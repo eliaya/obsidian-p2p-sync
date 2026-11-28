@@ -24,10 +24,13 @@ export async function api<T = void>(
       headers:
         init.body === undefined ? undefined : { 'Content-Type': 'application/json' },
       body: init.body === undefined ? undefined : JSON.stringify(init.body),
+      // Cloudflare Access answers an admin call without a session by redirecting to its login page.
+      redirect: 'manual',
     })
   } catch {
     throw new ApiError(0, 'network')
   }
+  if (res.type === 'opaqueredirect') throw new ApiError(401, 'unauthorized')
   if (!res.ok) {
     const body = (await res.json().catch(() => null)) as { error?: string } | null
     throw new ApiError(res.status, body?.error ?? 'http')
