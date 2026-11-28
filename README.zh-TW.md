@@ -18,7 +18,7 @@
 
 ## 安裝外掛
 
-- **從社群外掛安裝**（上架之後）：設定 > 社群外掛程式 > 瀏覽，搜尋「Peer Vault Sync」。
+- **從社群外掛安裝**：設定 > 社群外掛程式 > 瀏覽，搜尋「Peer Vault Sync」。
 - **手動安裝：** 將[最新版本](https://github.com/eliaya/obsidian-p2p-sync/releases/latest)的 `main.js`、`manifest.json` 與 `styles.css` 放進 `<vault>/.obsidian/plugins/peer-vault-sync/`，再啟用外掛。
 
 需要 Obsidian 1.8.7 或更新版本。首次同步之前，請先備份 Vault。
@@ -61,6 +61,8 @@
 2. 在第一台裝置的外掛設定中輸入中繼伺服器網址，選擇「產生 Vault 金鑰」。
 3. 在管理介面將 `pending` 的裝置設為 `active`。
 4. 在第一台裝置選擇「顯示設定碼」，貼到另一台裝置的「加入既有的 Vault」（或使用連結、QR 碼），再到管理介面核准。
+
+iPhone 等新裝置只需建立空的 Vault，並從社群外掛安裝本外掛：`.obsidian`（主題、外掛、設定）會隨首次同步送達，不必手動複製。既有 Vault 的設定優先於新裝置的預設值。同步後請重新啟動 Obsidian，以載入新送達的外掛。
 
 指令：立即同步、顯示同步狀態、檢視檔案歷史、還原已刪除的檔案。
 

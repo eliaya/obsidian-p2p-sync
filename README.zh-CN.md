@@ -18,7 +18,7 @@
 
 ## 安装插件
 
-- **通过 Community plugins（第三方插件）**（上架之后）：Settings > Community plugins > Browse，搜索 "Peer Vault Sync"。
+- **通过 Community plugins（第三方插件）**：Settings > Community plugins > Browse，搜索 "Peer Vault Sync"。
 - **手动安装：** 将[最新发布版本](https://github.com/eliaya/obsidian-p2p-sync/releases/latest)中的 `main.js`、`manifest.json` 和 `styles.css` 放入 `<vault>/.obsidian/plugins/peer-vault-sync/`，然后启用插件。
 
 需要 Obsidian 1.8.7 或更高版本。首次同步之前，请先备份您的笔记库。
@@ -61,6 +61,8 @@
 2. 在第一台设备的插件设置中输入中继服务网址，选择 "Create vault key"（创建笔记库密钥）。
 3. 在管理面板中将 `pending` 的设备设置为 `active`。
 4. 在第一台设备上选择 "Show setup code"（显示设置码），粘贴到另一台设备的 "Join an existing vault" 下（或使用链接、二维码），然后在管理面板中批准。
+
+iPhone 等新设备只需新建一个空笔记库，并从 Community plugins 安装本插件：`.obsidian`（主题、插件、设置）会随首次同步到达，无需手动复制。已有笔记库的设置优先于新设备的默认设置。同步后重启 Obsidian，以加载新到达的插件。
 
 命令：Sync now、Show sync status、View file history、Restore a deleted file。
 

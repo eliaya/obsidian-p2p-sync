@@ -288,3 +288,30 @@ test('restore writes old content as a new revision', async () => {
 	expect(await s.deletedPaths()).toEqual(['a.md']);
 	s.unload();
 });
+
+test('just joined: config files are recorded as oldest until another device is heard from', async () => {
+	let joined = 0;
+	const { e, vault } = env(200, { onJoined: () => joined++ });
+	const s = new Session(e);
+	s.load();
+	await s.begin();
+	const mtime = async (p: string) => (await s.store!.heads(p))[0]!.mtime;
+	expect(await mtime('.obsidian/app.json')).toBe(0);
+	expect(await mtime('a.md')).toBe(1);
+
+	await s.store!.putRevision({ id: 'other:1', path: 'b.md', blobHash: null, size: 0, mtime: 5, deviceId: 'other', seq: 1, parents: [], deleted: true });
+	vault.files.set('.obsidian/app.json', enc('{"x":1}'));
+	await s.syncNow();
+	expect(await mtime('.obsidian/app.json')).toBe(1);
+	expect(joined).toBe(1);
+	s.unload();
+});
+
+test('not joining: config files keep their mtime', async () => {
+	const { e } = env(200);
+	const s = new Session(e);
+	s.load();
+	await s.begin();
+	expect((await s.store!.heads('.obsidian/app.json'))[0]!.mtime).toBe(1);
+	s.unload();
+});

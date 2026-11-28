@@ -31,6 +31,7 @@ const LS_DB_ID = 'peer-vault-sync:db-id';
 const LS_LOCALE = 'peer-vault-sync:locale';
 const LS_I18N = 'peer-vault-sync:i18n-cache';
 const LS_NOTIFY = 'peer-vault-sync:notify';
+const LS_JOINING = 'peer-vault-sync:joining';
 
 interface Identity {
 	privateKey: CryptoKey;
@@ -49,6 +50,8 @@ export interface SessionEnv {
 	status: StatusStore;
 	onConflict: (c: Conflict) => void;
 	onWrite: (path: string, deleted: boolean) => void;
+	/** Set while this device has joined an existing vault and holds no other device's revisions yet; called once it does. */
+	onJoined?: () => void;
 }
 
 /**
@@ -98,7 +101,19 @@ export class Session extends Component {
 		env.status.update((st) => (st.peerId = selfId));
 
 		let engine: SyncEngine | null = null;
-		const scanner = new VaultScanner(env.app.vault.adapter, { recordLocal: (...a) => engine!.recordLocal(...a) }, store);
+		// A device that just joined has a fresh config folder: record it as oldest so the vault's own settings win.
+		let joining = env.onJoined;
+		const cfg = `${env.app.vault.configDir}/`;
+		const recordLocal: SyncEngine['recordLocal'] = async (path, data, mtime, renamedFrom) => {
+			if (joining && path.startsWith(cfg)) {
+				if (Object.keys(await store.vector()).some((d) => d !== selfId)) {
+					joining();
+					joining = undefined;
+				} else mtime = 0;
+			}
+			return engine!.recordLocal(path, data, mtime, renamedFrom);
+		};
+		const scanner = new VaultScanner(env.app.vault.adapter, { recordLocal }, store);
 		engine = new SyncEngine(store, scanner, selfId);
 		engine.onConflict = env.onConflict;
 		engine.onWrite = env.onWrite;
@@ -374,6 +389,7 @@ export default class PeerVaultSync extends Plugin {
 			status: this.status,
 			onConflict: (c) => this.conflicts.push(c),
 			onWrite: (path) => this.onWrite(path),
+			onJoined: this.app.loadLocalStorage(LS_JOINING) ? () => this.app.saveLocalStorage(LS_JOINING, null) : undefined,
 		});
 		this.session = session;
 		this.addChild(session);
@@ -517,6 +533,7 @@ export default class PeerVaultSync extends Plugin {
 			if (!ok) return;
 		}
 		this.settings.vaultKey = generateVaultKey();
+		this.app.saveLocalStorage(LS_JOINING, null);
 		await this.saveSettings();
 		this.restart();
 		notify(t('notice.vaultCreated'));
@@ -536,6 +553,7 @@ export default class PeerVaultSync extends Plugin {
 		if (!ok) return;
 		this.settings.relayUrl = setup.relayUrl;
 		this.settings.vaultKey = setup.vaultKey;
+		this.app.saveLocalStorage(LS_JOINING, true);
 		await this.saveSettings();
 		this.restart();
 		notify(t('setup.joined'));

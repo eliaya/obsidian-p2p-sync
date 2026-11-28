@@ -18,7 +18,7 @@ Sync a whole Obsidian vault between your own devices: notes, attachments, and th
 
 ## Install the plugin
 
-- **From Community plugins** (once listed): Settings > Community plugins > Browse, search for "Peer Vault Sync".
+- **From Community plugins**: Settings > Community plugins > Browse, search for "Peer Vault Sync".
 - **Manually:** put `main.js`, `manifest.json` and `styles.css` from the [latest release](https://github.com/eliaya/obsidian-p2p-sync/releases/latest) in `<vault>/.obsidian/plugins/peer-vault-sync/`, then enable it.
 
 Requires Obsidian 1.8.7 or newer. Back up your vault before the first sync.
@@ -61,6 +61,8 @@ Needs Node.js 22.12 or newer and a clone of this repository.
 2. On the first device, enter the relay URL in the plugin settings and select "Create vault key".
 3. In the dashboard, set the `pending` device to `active`.
 4. On the first device select "Show setup code", paste it under "Join an existing vault" on the other device (or use the link or QR code), then approve it in the dashboard.
+
+A new device such as an iPhone only needs an empty vault with this plugin installed from Community plugins: `.obsidian` (themes, plugins, settings) arrives with the first sync, so nothing has to be copied by hand. The vault's existing settings win over the new device's defaults. Restart Obsidian afterwards to load the plugins that arrived.
 
 Commands: Sync now, Show sync status, View file history, Restore a deleted file.
 

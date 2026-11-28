@@ -18,7 +18,7 @@
 
 ## プラグインのインストール
 
-- **コミュニティプラグインから**（掲載後）: 設定 > コミュニティプラグイン > 閲覧 で「Peer Vault Sync」を検索。
+- **コミュニティプラグインから**: 設定 > コミュニティプラグイン > 閲覧 で「Peer Vault Sync」を検索。
 - **手動:** [最新リリース](https://github.com/eliaya/obsidian-p2p-sync/releases/latest)の `main.js`、`manifest.json`、`styles.css` を `<vault>/.obsidian/plugins/peer-vault-sync/` に置き、有効にします。
 
 Obsidian 1.8.7 以降が必要です。初回同期の前に Vault をバックアップしてください。
@@ -61,6 +61,8 @@ Node.js 22.12 以降とこのリポジトリのクローンが必要です。
 2. 最初のデバイスで、プラグイン設定にリレーの URL を入力し、"Create vault key" を選択します。
 3. ダッシュボードで `pending` のデバイスを `active` にします。
 4. 最初のデバイスで "Show setup code" を選び、もう一方のデバイスの "Join an existing vault" に貼り付け（またはリンク・QR コード）、ダッシュボードで承認します。
+
+iPhone などの新しいデバイスは、空の Vault にコミュニティプラグインからこのプラグインを入れるだけで構いません。`.obsidian`（テーマ・プラグイン・設定）は初回同期で届くため、手作業でのコピーは不要です。新しいデバイスの初期設定より、既存の Vault の設定が優先されます。届いたプラグインを読み込むには、同期後に Obsidian を再起動してください。
 
 コマンド: "Sync now"、"Show sync status"、"View file history"、"Restore a deleted file"。
 
