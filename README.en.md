@@ -34,7 +34,7 @@ Requires Obsidian 1.8.7 or newer. Back up your vault before the first sync.
    node -e "console.log('DB_ENC_KEY:',require('crypto').randomBytes(32).toString('base64'))"
    ```
    Save `DB_ENC_KEY` in a password manager. If it is lost, the encrypted database columns can never be read again.
-2. Click the button, sign in to Cloudflare and connect GitHub/GitLab.
+2. Click the button, sign in to Cloudflare and connect GitHub.
 3. Paste `DB_ENC_KEY` and deploy.
 4. Set up [dashboard sign-in](#dashboard-sign-in-cloudflare-access).
 

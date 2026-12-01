@@ -34,7 +34,7 @@
    node -e "console.log('DB_ENC_KEY:',require('crypto').randomBytes(32).toString('base64'))"
    ```
    請將 `DB_ENC_KEY` 存放在密碼管理工具中。若遺失，加密的資料庫欄位將永遠無法再讀取。
-2. 點選按鈕，登入 Cloudflare 並連結 GitHub/GitLab。
+2. 點選按鈕，登入 Cloudflare 並連結 GitHub。
 3. 貼上 `DB_ENC_KEY` 後部署。
 4. 設定[管理介面登入](#管理介面登入cloudflare-access)。
 

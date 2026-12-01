@@ -34,7 +34,7 @@ Obsidian 1.8.7 以降が必要です。初回同期の前に Vault をバック�
    node -e "console.log('DB_ENC_KEY:',require('crypto').randomBytes(32).toString('base64'))"
    ```
    `DB_ENC_KEY` はパスワードマネージャーに保存してください。紛失すると、暗号化されたデータベースのカラムは二度と読めません。
-2. ボタンをクリックし、Cloudflare にサインインして GitHub/GitLab を連携します。
+2. ボタンをクリックし、Cloudflare にサインインして GitHub を連携します。
 3. `DB_ENC_KEY` を貼り付けてデプロイします。
 4. [ダッシュボードのサインイン](#ダッシュボードのサインインcloudflare-access)を設定します。
 
