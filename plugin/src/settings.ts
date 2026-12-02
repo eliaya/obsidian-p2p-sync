@@ -3,32 +3,97 @@ import { type App, Modal, PluginSettingTab, Setting, type Plugin } from 'obsidia
 import qrcode from 'qrcode-generator';
 import { fromBase64Url } from './crypto';
 import { NOTIFY_SECONDS_MAX, NOTIFY_SECONDS_MIN, type NotifyMode, type NotifyPrefs, notify } from './notify';
-import { IGNORE_FILE } from './scan';
+import { IGNORE_FILE, isPortablePath } from './scan';
 import { type Status, type StatusStore, groupFingerprint, statusFragment } from './status';
 
 type T = (key: string, vars?: Record<string, string | number>) => string;
+
+/** A folder (or, with folder '', the whole vault) synced with other people through its own key and room. */
+export interface Share {
+	name: string;
+	relayUrl: string;
+	key: string;
+	/** Vault path of the shared folder without outer slashes; '' for the whole vault except dot-folders. */
+	folder: string;
+}
 
 export interface Settings {
 	relayUrl: string;
 	vaultKey: string;
 	retentionDays: number;
+	shares: Share[];
 }
 
-export const DEFAULT_SETTINGS: Settings = { relayUrl: '', vaultKey: '', retentionDays: 90 };
+export const DEFAULT_SETTINGS: Settings = { relayUrl: '', vaultKey: '', retentionDays: 90, shares: [] };
 export const RETENTION_MIN = 1;
 export const RETENTION_MAX = 3650;
 /** obsidian://<action>?relay=…&key=… */
 export const SETUP_ACTION = 'peer-vault-sync';
+/** obsidian://<action>?relay=…&key=…&name=…; its own action so an invite can never become this vault's key. */
+export const SHARE_ACTION = 'peer-vault-sync-share';
 
 /** data.json arrives from other devices too: take only well-typed fields. */
 export function normalizeSettings(raw: unknown): Settings {
 	const r = (raw && typeof raw === 'object' ? raw : {}) as Partial<Record<keyof Settings, unknown>>;
 	const days = Number(r.retentionDays);
+	const vaultKey = typeof r.vaultKey === 'string' && isVaultKey(r.vaultKey) ? r.vaultKey : DEFAULT_SETTINGS.vaultKey;
 	return {
 		relayUrl: typeof r.relayUrl === 'string' ? r.relayUrl : DEFAULT_SETTINGS.relayUrl,
-		vaultKey: typeof r.vaultKey === 'string' && isVaultKey(r.vaultKey) ? r.vaultKey : DEFAULT_SETTINGS.vaultKey,
+		vaultKey,
 		retentionDays: Number.isInteger(days) && days >= RETENTION_MIN && days <= RETENTION_MAX ? days : DEFAULT_SETTINGS.retentionDays,
+		shares: normalizeShares(r.shares, vaultKey),
 	};
+}
+
+/** A shared folder's vault path without outer slashes ('' for the whole vault), or null: unsafe or a dot-folder. */
+export function normalizeFolder(s: string): string | null {
+	const f = s.trim().replace(/^\/+|\/+$/g, '');
+	if (!f) return '';
+	return f.startsWith('.') || !isPortablePath(f) ? null : f;
+}
+
+/** `path` lies inside `folder`; case-insensitive like `foldersOverlap`. */
+export const inFolder = (path: string, folder: string) => !folder || path.toLowerCase().startsWith(`${folder.toLowerCase()}/`);
+
+/** What the vault's own room leaves to the shares: their folders, or with a whole-vault share all but the config folder. */
+export function vaultSkip(shares: Share[], configDir: string): ((path: string) => boolean) | undefined {
+	if (!shares.length) return undefined;
+	if (shares.some((s) => !s.folder)) return (p) => !p.startsWith(`${configDir}/`);
+	return (p) => shares.some((s) => inFolder(p, s.folder));
+}
+
+/** A share never carries dot-folders (the config folder, with every key, is one) or paths unsafe on another OS. */
+export const shareSkip = (p: string) => (p.startsWith('.') && p !== IGNORE_FILE) || !isPortablePath(p.replace(/\/$/, ''));
+
+/** One folder holds the other, or they are the same; case-insensitive, as macOS and Windows disks are. */
+export function foldersOverlap(a: string, b: string): boolean {
+	const x = a.toLowerCase();
+	const y = b.toLowerCase();
+	return !x || !y || x === y || x.startsWith(`${y}/`) || y.startsWith(`${x}/`);
+}
+
+export type ShareError = 'share.error.key' | 'share.error.overlap';
+
+/** Why `share` cannot sit next to `others`: two sessions must never share a key (their database) or a folder. */
+export function shareConflict(share: Share, others: Share[], vaultKey: string): ShareError | null {
+	if (share.key === vaultKey || others.some((o) => o.key === share.key)) return 'share.error.key';
+	if (others.some((o) => foldersOverlap(o.folder, share.folder))) return 'share.error.overlap';
+	return null;
+}
+
+/** Drops bad entries one by one and keeps the rest. */
+function normalizeShares(raw: unknown, vaultKey: string): Share[] {
+	const out: Share[] = [];
+	for (const x of Array.isArray(raw) ? raw : []) {
+		const r = (x && typeof x === 'object' ? x : {}) as Partial<Record<keyof Share, unknown>>;
+		if (typeof r.key !== 'string' || !isVaultKey(r.key) || typeof r.relayUrl !== 'string' || typeof r.folder !== 'string') continue;
+		const relayUrl = normalizeRelayUrl(r.relayUrl);
+		const folder = normalizeFolder(r.folder);
+		if (!relayUrl || folder === null) continue;
+		const share = { name: typeof r.name === 'string' && r.name.trim() ? r.name.trim() : folder, relayUrl, key: r.key, folder };
+		if (!shareConflict(share, out, vaultKey)) out.push(share);
+	}
+	return out;
 }
 
 /** 32 bytes, base64url without padding. */
@@ -74,6 +139,34 @@ export function parseSetup(relay: string | undefined, key: string | undefined): 
 	if (!relayUrl) return 'setup.error.relay';
 	if (!isVaultKey(key)) return 'setup.error.key';
 	return { relayUrl, vaultKey: key };
+}
+
+export interface Invite {
+	relayUrl: string;
+	key: string;
+	name: string;
+}
+
+export function encodeShareCode(i: Invite): string {
+	return `obsidian://${SHARE_ACTION}?${new URLSearchParams({ relay: i.relayUrl, key: i.key, name: i.name })}`;
+}
+
+/** Validates the fields of an invite link (from a pasted code or from the obsidian:// handler). */
+export function parseInvite(relay: string | undefined, key: string | undefined, name: string | undefined): Invite | SetupError {
+	const r = parseSetup(relay, key);
+	return typeof r === 'string' ? r : { relayUrl: r.relayUrl, key: r.vaultKey, name: name?.trim() ?? '' };
+}
+
+export function decodeShareCode(code: string): Invite | SetupError {
+	let u: URL;
+	try {
+		u = new URL(code.trim());
+	} catch {
+		return 'setup.error.format';
+	}
+	if (u.protocol !== 'obsidian:' || u.hostname !== SHARE_ACTION) return 'setup.error.format';
+	const q = u.searchParams;
+	return parseInvite(q.get('relay') ?? undefined, q.get('key') ?? undefined, q.get('name') ?? undefined);
 }
 
 export function decodeSetupCode(code: string): Setup | SetupError {
@@ -144,26 +237,32 @@ export function renderQr(parent: HTMLElement, text: string): void {
 	svg.createSvg('path', { attr: { d, fill: '#000' } });
 }
 
+/** A setup code for this user's own devices, or an invite to a share for other people. */
 class SetupCodeModal extends Modal {
 	constructor(
 		app: App,
 		private t: T,
 		private code: string,
 		private relayUrl: string,
+		private kind: 'setup' | 'invite' = 'setup',
 	) {
 		super(app);
 	}
 
+	private k(x: string): string {
+		return this.t(this.kind === 'setup' ? `setup.show.${x}` : `share.invite.${x}`);
+	}
+
 	onOpen(): void {
 		const { t } = this;
-		this.setTitle(t('setup.show.title'));
+		this.setTitle(this.k('title'));
 		this.modalEl.addClass('pvs-modal');
 		const el = this.contentEl;
-		el.createEl('p', { cls: 'pvs-warning', text: t('setup.warning') });
+		el.createEl('p', { cls: 'pvs-warning', text: t(this.kind === 'setup' ? 'setup.warning' : 'share.invite.warning') });
 		el.createEl('p', { text: t('setup.show.relay', { relay: this.relayUrl }) });
 		new Setting(el).addButton((b) =>
 			b
-				.setButtonText(t('setup.show.reveal'))
+				.setButtonText(this.k('reveal'))
 				.setWarning()
 				.onClick(() => {
 					b.buttonEl.closest('.setting-item')?.remove();
@@ -175,10 +274,10 @@ class SetupCodeModal extends Modal {
 	private reveal(): void {
 		const { t } = this;
 		const el = this.contentEl;
-		el.createEl('p', { text: t('setup.show.scan') });
+		el.createEl('p', { text: this.k('scan') });
 		renderQr(el.createDiv({ cls: 'pvs-qr-wrap' }), this.code);
 		el.createEl('code', { cls: 'pvs-code', text: this.code });
-		new Setting(el).addButton((b) => b.setButtonText(t('setup.show.copy')).setCta().onClick(() => copy(t, this.code)));
+		new Setting(el).addButton((b) => b.setButtonText(this.k('copy')).setCta().onClick(() => copy(t, this.code)));
 	}
 
 	onClose(): void {
@@ -186,12 +285,57 @@ class SetupCodeModal extends Modal {
 	}
 }
 
+/** Asks where an invited share goes in this vault. Resolves the typed folder ('' for the whole vault), or null when cancelled. */
+export function promptShareFolder(app: App, t: T, invite: Invite): Promise<string | null> {
+	return new Promise((resolve) => {
+		let result: string | null = null;
+		let folder = invite.name;
+		const m = new Modal(app);
+		m.setTitle(t('share.join.title'));
+		m.modalEl.addClass('pvs-modal');
+		const body = [t('setup.confirm.relay', { relay: invite.relayUrl }), t('share.join.body'), t('share.join.merge')];
+		if (invite.name) body.unshift(t('share.join.name', { name: invite.name }));
+		for (const p of body) m.contentEl.createEl('p', { text: p });
+		new Setting(m.contentEl)
+			.setName(t('share.folder.name'))
+			.setDesc(t('share.folder.desc'))
+			.addText((x) => x.setValue(folder).onChange((v) => (folder = v)));
+		new Setting(m.contentEl)
+			.addButton((b) => b.setButtonText(t('common.cancel')).onClick(() => m.close()))
+			.addButton((b) =>
+				b
+					.setButtonText(t('share.join.button'))
+					.setCta()
+					.onClick(() => {
+						result = folder;
+						m.close();
+					}),
+			);
+		m.onClose = () => resolve(result);
+		m.open();
+	});
+}
+
 // ---------- settings tab ----------
+
+/** A share and the status of its room on this device. */
+export interface ShareRoom {
+	share: Share;
+	status: StatusStore;
+}
 
 export interface SettingsHost extends Plugin {
 	settings: Settings;
 	status: StatusStore;
+	shareRooms: ShareRoom[];
 	t: T;
+	/** Asks, then shares a folder; returns an error key, or null. */
+	createShare(folder: string): Promise<string | null>;
+	/** Asks for the folder, then joins. */
+	joinShare(invite: Invite): Promise<void>;
+	leaveShare(share: Share): Promise<void>;
+	/** Asks, then replaces the share's key; returns the new share, or null. */
+	rekeyShare(share: Share): Promise<Share | null>;
 	saveSettings(): Promise<void>;
 	/** Restarts sync after relay or key changed; debounced. */
 	requestRestart(): void;
@@ -212,7 +356,7 @@ export interface SettingsHost extends Plugin {
 }
 
 export class SyncSettingTab extends PluginSettingTab {
-	private off: (() => void) | null = null;
+	private offs: (() => void)[] = [];
 
 	constructor(
 		app: App,
@@ -222,9 +366,86 @@ export class SyncSettingTab extends PluginSettingTab {
 	}
 
 	hide(): void {
-		this.off?.();
-		this.off = null;
+		for (const off of this.offs.splice(0)) off();
 		super.hide();
+	}
+
+	private invite(share: Share): void {
+		const code = encodeShareCode({ relayUrl: share.relayUrl, key: share.key, name: share.name });
+		new SetupCodeModal(this.app, this.host.t, code, share.relayUrl, 'invite').open();
+	}
+
+	/** One row per share, then creating and joining one. */
+	private displayShares(el: HTMLElement): void {
+		const { host } = this;
+		const { t, settings } = host;
+		new Setting(el).setName(t('settings.shares.heading')).setHeading();
+		new Setting(el).setDesc(t('settings.shares.desc'));
+		for (const { share, status } of host.shareRooms) {
+			const row = new Setting(el)
+				.setName(share.folder || t('settings.shares.wholeVault'))
+				.addButton((b) => b.setButtonText(t('settings.shares.invite')).onClick(() => this.invite(share)))
+				.addExtraButton((b) =>
+					b
+						.setIcon('copy')
+						.setTooltip(t('settings.shares.copyFingerprint'))
+						.onClick(() => status.s.peerId && copy(t, status.s.peerId)),
+				)
+				.addExtraButton((b) =>
+					b
+						.setIcon('key-round')
+						.setTooltip(t('settings.shares.rekey'))
+						.onClick(async () => {
+							const next = await host.rekeyShare(share);
+							this.display();
+							if (next) this.invite(next);
+						}),
+				)
+				.addExtraButton((b) =>
+					b
+						.setIcon('log-out')
+						.setTooltip(t('settings.shares.leave'))
+						.onClick(() => host.leaveShare(share).then(() => this.display())),
+				);
+			const render = () => {
+				const f = statusFragment(t, status.s);
+				if (share.name !== share.folder) f.prepend(createDiv({ text: share.name }));
+				row.setDesc(f);
+			};
+			render();
+			this.offs.push(status.subscribe(render));
+		}
+
+		const relay = normalizeRelayUrl(settings.relayUrl);
+		let folder = '';
+		new Setting(el)
+			.setName(t('settings.shares.create.name'))
+			.setDesc(t(relay ? 'settings.shares.create.desc' : 'settings.pair.share.needRelay'))
+			.addText((x) => x.setPlaceholder(t('settings.shares.create.placeholder')).onChange((v) => (folder = v)))
+			.addButton((b) =>
+				b
+					.setButtonText(t('settings.shares.create.button'))
+					.setDisabled(!relay)
+					.onClick(async () => {
+						const err = await host.createShare(folder);
+						if (err) return void notify(t(err));
+						this.display();
+					}),
+			);
+
+		let code = '';
+		new Setting(el)
+			.setName(t('settings.shares.join.name'))
+			.setDesc(t('settings.shares.join.desc'))
+			.addText((x) => x.setPlaceholder(`obsidian://${SHARE_ACTION}?…`).onChange((v) => (code = v)))
+			.addButton((b) =>
+				b.setButtonText(t('settings.shares.join.button')).onClick(async () => {
+					const r = decodeShareCode(code);
+					if (typeof r === 'string') return void notify(t(r));
+					await host.joinShare(r);
+					this.display();
+				}),
+			);
 	}
 
 	display(): void {
@@ -232,7 +453,7 @@ export class SyncSettingTab extends PluginSettingTab {
 		const { t, settings } = host;
 		const el = this.containerEl;
 		el.empty();
-		this.off?.();
+		for (const off of this.offs.splice(0)) off();
 
 		// Relay
 		new Setting(el).setName(t('settings.relay.heading')).setHeading();
@@ -317,7 +538,9 @@ export class SyncSettingTab extends PluginSettingTab {
 			statusSetting.setDesc(statusFragment(t, s));
 		};
 		renderStatus(host.status.s);
-		this.off = host.status.subscribe(() => renderStatus(host.status.s));
+		this.offs.push(host.status.subscribe(() => renderStatus(host.status.s)));
+
+		this.displayShares(el);
 
 		// History
 		new Setting(el).setName(t('settings.history.heading')).setHeading();

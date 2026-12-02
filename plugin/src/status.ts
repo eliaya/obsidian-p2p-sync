@@ -90,6 +90,9 @@ export function overall(s: Status): Overall {
 	return online ? 'synced' : 'offline';
 }
 
+/** Worst first: with several rooms, the indicator shows the worst one. */
+export const OVERALL_RANK: Overall[] = ['attention', 'offline', 'syncing', 'synced'];
+
 export const OVERALL_ICON: Record<Overall, string> = {
 	syncing: 'refresh-cw',
 	synced: 'check-circle',
@@ -114,14 +117,14 @@ export const groupFingerprint = (peerId: string) => (peerId.match(/.{1,4}/g) ?? 
 export const shortId = (peerId: string) => groupFingerprint(peerId.slice(0, 8));
 
 /** Lines of one notice for a batch of conflicts. */
-export function conflictLines(t: T, conflicts: Conflict[], selfId: string): string[] {
+export function conflictLines(t: T, conflicts: Conflict[], selfIds: ReadonlySet<string>): string[] {
 	const lines = [t(conflicts.length === 1 ? 'notice.conflict.one' : 'notice.conflict.many', { count: conflicts.length })];
 	const SHOWN = 5;
 	for (const c of conflicts.slice(0, SHOWN)) {
 		const how =
 			c.kind === 'merge'
 				? t('notice.conflict.merged')
-				: c.winner?.deviceId === selfId
+				: selfIds.has(c.winner?.deviceId ?? '')
 					? t('notice.conflict.keptSelf')
 					: t('notice.conflict.keptOther', { device: shortId(c.winner?.deviceId ?? '') });
 		lines.push(`${c.path}: ${how}`);

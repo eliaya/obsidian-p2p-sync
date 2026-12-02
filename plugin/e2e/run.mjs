@@ -599,6 +599,42 @@ async function main() {
 		record('s12_revoke', aPush === 'ok' && bPush.includes('revoked') && !leakedToA && !leakedToB && aRelay === 'online', { bRevokedAfterMs: ms, aPush, bPush, aRelay, bOpenLinks: bLinks, leakedToA: !!leakedToA, leakedToB: !!leakedToB });
 	});
 
+	// 13. one folder shared by three people under different local names; Z has no WebRTC and gets everything by mailbox
+	await scenario('s13_share', async () => {
+		for (const n of Object.keys(dev)) await closeDev(n);
+		const shareKey = await admin(() => e2e.newKey());
+		const roots = { X: 'Shared', Y: 'Team/Notes', Z: '' };
+		for (const [n, q] of [
+			['X', 'root=Shared'],
+			['Y', 'root=Team%2FNotes'],
+			['Z', 'root=&rtc=0'],
+		]) {
+			dev[n] = await open(`${RELAY}/e2e/?device=${n}&key=${shareKey}&tick=3000&${q}`);
+			await until(dev[n], () => !!window.dev, 20_000, `dev ${n}`);
+			await until(dev[n], () => dev.st.relay === 'pending' || /pending/.test(dev.st.mailbox.error ?? ''), 30_000, `${n} pending`);
+			id[n] = await ev(dev[n], () => dev.st.peerId);
+			await admin((p) => e2e.admin.setStatus(p, 'active'), id[n]);
+		}
+		await bothSynced('X', 'Y', 70_000);
+		await ev(dev.X, () => dev.write('private.md', 'X only'));
+		await ev(dev.X, () => dev.write('.obsidian/app.json', '{"x":1}'));
+		await ev(dev.X, () => dev.write('Shared/plan.md', 'v1 from X'));
+		await until(dev.Y, () => dev.text('Team/Notes/plan.md') === 'v1 from X', 15_000);
+		await ev(dev.Y, () => dev.write('Team/Notes/plan.md', 'v2 from Y'));
+		await until(dev.X, () => dev.text('Shared/plan.md') === 'v2 from Y', 15_000);
+		const t0 = Date.now();
+		await until(dev.Z, () => dev.text('plan.md') === 'v2 from Y', 60_000, 'Z got plan.md by mailbox');
+		const zMs = Date.now() - t0;
+		await ev(dev.Z, () => dev.write('from-z.md', 'Z writes back'));
+		await until(dev.X, () => dev.text('Shared/from-z.md') === 'Z writes back', 60_000, 'X got Z by mailbox');
+		await until(dev.Y, () => dev.text('Team/Notes/from-z.md') === 'Z writes back', 60_000, 'Y got Z');
+		const outside = {};
+		for (const n of ['X', 'Y', 'Z']) outside[n] = await ev(dev[n], (r) => dev.paths().filter((p) => (r ? !p.startsWith(`${r}/`) : p.startsWith('.'))), roots[n]);
+		const ok = outside.X.join() === '.obsidian/app.json,private.md' && !outside.Y.length && !outside.Z.length;
+		record('s13_share', ok, { zMailboxOnlyMs: zMs, outsideTheShare: outside });
+		for (const n of ['X', 'Y', 'Z']) await closeDev(n);
+	});
+
 	writeFileSync(OUT, JSON.stringify(results, null, 1));
 	console.log(JSON.stringify(results, null, 1));
 	log('results written to', OUT);

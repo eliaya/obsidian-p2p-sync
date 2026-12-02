@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest';
-import { VaultScanner, type ScanAdapter } from './scan';
+import { IGNORE_FILE, VaultScanner, type ScanAdapter, rooted } from './scan';
 
 const enc = (s: string) => new TextEncoder().encode(s);
 const dec = (b: ArrayBuffer | Uint8Array) => new TextDecoder().decode(b);
@@ -56,7 +56,7 @@ class MemAdapter {
 	}
 }
 
-function setup(a = new MemAdapter(), meta: Map<string, unknown> = new Map()) {
+function setup(a = new MemAdapter(), meta: Map<string, unknown> = new Map(), root = '', skip?: (p: string) => boolean) {
 	const calls: [string, string | null, number, string | undefined][] = [];
 	const engine = {
 		recordLocal: async (p: string, d: Uint8Array | null, m: number, r?: string) => {
@@ -71,7 +71,7 @@ function setup(a = new MemAdapter(), meta: Map<string, unknown> = new Map()) {
 			meta.set(k, JSON.parse(JSON.stringify(v)));
 		},
 	};
-	const s = new VaultScanner(a as unknown as ScanAdapter, engine, store);
+	const s = new VaultScanner(rooted(a as unknown as ScanAdapter, root), engine, store, skip);
 	return { a, s, calls, meta, sets, engine, store };
 }
 const paths = (c: unknown[][]) => c.map((x) => x[0]).sort();
@@ -279,4 +279,62 @@ test('onRename reports renamedFrom and no null for old path', async () => {
 	await s.onRename('old.md', 'new.md');
 	expect(calls.map((c) => [c[0], c[1], c[3]])).toEqual([['new.md', 'o', 'old.md']]);
 	expect(await s.scanAll()).toBe(0);
+});
+
+test('paths that could leave their folder are never written', async () => {
+	const { s } = setup();
+	for (const p of ['../x.md', 'a/../../x.md', '/abs.md', 'a//b.md', './a.md', 'a\0.md']) expect(s.ignores(p)).toBe(true);
+	expect(s.ignores('a/b.md')).toBe(false);
+});
+
+test('rooted: a shared folder seen from inside, with its own .syncignore', async () => {
+	const a = new MemAdapter();
+	a.dirs.add('Team');
+	a.put('Team/a.md', 'a');
+	a.put('Team/sub/b.md', 'b');
+	a.put('Team/.syncignore', 'sub/\n');
+	a.put('Team/.obsidian/app.json', '{}');
+	a.put('outside.md', 'o');
+	const { s, calls } = setup(a, new Map(), 'Team', (p) => p.startsWith('.') && p !== IGNORE_FILE);
+	expect(await s.scanAll()).toBe(2);
+	expect(paths(calls)).toEqual(['.syncignore', 'a.md']);
+
+	await s.write('new/c.md', enc('c'), 5);
+	expect(dec(a.files.get('Team/new/c.md')!.data)).toBe('c');
+	expect(a.mkdirs).toEqual(['Team/new']);
+	await s.remove('new/c.md');
+	expect(await a.exists('Team/new')).toBe(false);
+	expect(await a.exists('Team')).toBe(true); // the root itself is never removed
+	expect(await s.read('a.md')).toEqual(enc('a'));
+});
+
+test('rooted: a missing shared folder stops the room instead of deleting its files', async () => {
+	const a = new MemAdapter();
+	a.dirs.add('Team');
+	a.put('Team/a.md', 'a');
+	const { s, calls } = setup(a, new Map(), 'Team');
+	await s.scanAll();
+	calls.length = 0;
+	// Renamed or deleted elsewhere: the folder is gone.
+	a.dirs.delete('Team');
+	a.files.delete('Team/a.md');
+	await expect(s.scanAll()).rejects.toThrow('folder not found: Team');
+	await expect(s.onFileEvent('a.md')).rejects.toThrow('folder not found');
+	await expect(s.write('b.md', enc('b'), 1)).rejects.toThrow('folder not found');
+	expect(calls).toEqual([]);
+});
+
+test('skip: folders and files are left out like ignored ones, and dropped without a delete', async () => {
+	const a = new MemAdapter();
+	a.put('a.md', 'a');
+	a.put('Team/x.md', 'x');
+	const meta = new Map<string, unknown>();
+	expect(await setup(a, meta).s.scanAll()).toBe(2);
+	// Team/ became a share: the vault's own room stops tracking it, without telling its devices it was deleted.
+	const { s, calls } = setup(a, meta, '', (p) => p.startsWith('Team/'));
+	a.reads.length = 0;
+	expect(await s.scanAll()).toBe(0);
+	expect(calls).toEqual([]);
+	expect(a.reads).toEqual([]);
+	expect(await s.onFileEvent('Team/x.md')).toBe(0);
 });

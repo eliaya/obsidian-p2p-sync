@@ -45,6 +45,7 @@ const enc = (s: string) => new TextEncoder().encode(s);
 
 class FakeVault {
 	files = new Map<string, Uint8Array>();
+	dirs = new Set<string>();
 	handlers = new Map<string, Set<unknown>>();
 	configDir = '.obsidian';
 	adapter = {
@@ -64,11 +65,11 @@ class FakeVault {
 			const f = this.files.get(p);
 			return f ? { type: 'file' as const, ctime: 1, mtime: 1, size: f.length } : null;
 		},
-		exists: async (p: string) => this.files.has(p),
+		exists: async (p: string) => this.files.has(p) || this.dirs.has(p) || [...this.files.keys()].some((f) => f.startsWith(`${p}/`)),
 		readBinary: async (p: string) => this.files.get(p)!.slice().buffer,
 		writeBinary: async (p: string, d: ArrayBuffer) => void this.files.set(p, new Uint8Array(d)),
 		remove: async (p: string) => void this.files.delete(p),
-		mkdir: async () => undefined,
+		mkdir: async (p: string) => void this.dirs.add(p),
 		rmdir: async () => undefined,
 	};
 	on(name: string, cb: unknown) {
@@ -142,7 +143,7 @@ function env(relayStatus: number, extra: Partial<SessionEnv> = {}) {
 	const vaultKey = generateVaultKey();
 	const e: SessionEnv = {
 		app: { vault } as never,
-		settings: () => ({ relayUrl: 'http://localhost:8787', vaultKey, retentionDays: 30 }),
+		settings: () => ({ relayUrl: 'http://localhost:8787', vaultKey, retentionDays: 30, shares: [] }),
 		dbPrefix: `pvs-test-${n++}`,
 		http: async (r) => {
 			calls.push(`${r.method} ${new URL(r.url).pathname}`);
@@ -164,7 +165,7 @@ function env(relayStatus: number, extra: Partial<SessionEnv> = {}) {
 const settle = () => new Promise((r) => real.setTimeout(r, 20));
 
 test('incomplete settings: nothing starts', async () => {
-	const { e, vault, calls } = env(200, { settings: () => ({ relayUrl: '', vaultKey: '', retentionDays: 30 }) });
+	const { e, vault, calls } = env(200, { settings: () => ({ relayUrl: '', vaultKey: '', retentionDays: 30, shares: [] }) });
 	const s = new Session(e);
 	s.load();
 	await expect(s.begin()).rejects.toThrow('not configured');
@@ -305,6 +306,67 @@ test('just joined: config files are recorded as oldest until another device is h
 	expect(await mtime('.obsidian/app.json')).toBe(1);
 	expect(joined).toBe(1);
 	s.unload();
+});
+
+const shareSkip = (p: string) => p.startsWith('.') && p !== '.syncignore';
+const fire = (vault: FakeVault, name: string, ...args: unknown[]) => {
+	for (const cb of vault.handlers.get(name) ?? []) (cb as (...a: unknown[]) => void)(...args);
+};
+
+test('a share syncs only its folder, relative to it; the vault room leaves that folder alone', async () => {
+	const { e, vault } = env(200);
+	vault.files.set('Team/n.md', enc('n'));
+	vault.files.set('Team/.obsidian/x.json', enc('x'));
+	const share = { relayUrl: 'http://localhost:8787', key: generateVaultKey(), folder: 'Team' };
+	const own = new Session({ ...e, skip: (p) => p.startsWith('Team/') });
+	const team = new Session({ ...e, status: new StatusStore(), share, skip: shareSkip });
+	own.load();
+	team.load();
+	await own.begin();
+	await team.begin();
+	expect((await own.store!.paths()).sort()).toEqual(['.obsidian/app.json', 'a.md']);
+	expect(await team.store!.paths()).toEqual(['n.md']);
+	expect([team.rel('Team/n.md'), team.rel('team/n.md'), team.rel('a.md'), team.rel('Teams/a.md'), team.full('n.md')]).toEqual(['n.md', 'n.md', null, null, 'Team/n.md']);
+
+	// Moved out of the shared folder: deleted for the share, new for the vault's own room.
+	vault.files.set('m.md', vault.files.get('Team/n.md')!);
+	vault.files.delete('Team/n.md');
+	fire(vault, 'rename', { path: 'm.md' }, 'Team/n.md');
+	await new Promise((r) => real.setTimeout(r, 700)); // past the per-path debounce
+	expect((await team.store!.heads('n.md'))[0]!.deleted).toBe(true);
+	expect(await own.store!.paths()).toContain('m.md');
+	expect(await team.deletedPaths()).toEqual(['Team/n.md']);
+
+	expect(vault.handlerCount()).toBe(8);
+	own.unload();
+	team.unload();
+	expect(vault.handlerCount()).toBe(0);
+	expect(live.size).toBe(0);
+});
+
+test('a share joined into a missing folder creates it; one that lost its folder stops without deleting', async () => {
+	const { e, vault } = env(200);
+	const share = { relayUrl: 'http://localhost:8787', key: generateVaultKey(), folder: 'Shared/Team' };
+	const status = new StatusStore();
+	const a = new Session({ ...e, status, share, skip: shareSkip });
+	a.load();
+	await a.begin();
+	expect(vault.dirs.has('Shared')).toBe(true); // one level at a time
+	expect(vault.dirs.has('Shared/Team')).toBe(true);
+	vault.files.set('Shared/Team/a.md', enc('a'));
+	await a.syncNow();
+	expect(await a.store!.paths()).toEqual(['a.md']);
+	a.unload();
+
+	vault.dirs.delete('Shared/Team');
+	vault.files.delete('Shared/Team/a.md');
+	const b = new Session({ ...e, status, share, skip: shareSkip });
+	b.load();
+	await b.begin();
+	expect(vault.dirs.has('Shared/Team')).toBe(false);
+	expect(status.s.errors[0]).toMatchObject({ key: 'error.scan', vars: { message: 'folder not found: Shared/Team' } });
+	expect((await b.store!.heads('a.md'))[0]!.deleted).toBe(false);
+	b.unload();
 });
 
 test('not joining: config files keep their mtime', async () => {

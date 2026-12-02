@@ -14,6 +14,7 @@ Sync a whole Obsidian vault between your own devices: notes, attachments, and th
 - Concurrent edits to Markdown are three-way merged. Overlapping edits and non-text files take the newest version, and the other stays in history.
 - Per-file history (compare, restore, restore deleted files).
 - Ignore rules in gitignore format (`.syncignore`).
+- Shared folders: sync one folder, or the whole vault, with other people, each share under its own key.
 - A dashboard to approve and revoke devices, change settings, read the audit log and add UI languages.
 
 ## Install the plugin
@@ -86,6 +87,22 @@ A new device such as an iPhone only needs an empty vault with this plugin instal
 
 Commands: Sync now, Show sync status, View file history, Restore a deleted file.
 
+## Shared folders
+
+Share one folder, or the whole vault, with other people through your relay. Each share has its own key and room, so the people you invite never get your vault key, your settings folder or anything outside the share.
+
+1. Update the plugin on every device involved first. Older versions drop the list of shares from the plugin settings, and that loss then syncs to your other devices.
+2. In the plugin settings under "Shared folders", enter the folder path (for example `Projects/Team`, or `/` for the whole vault) and select "Share". Your other devices join the share by themselves.
+3. Select "Invite" and send the invite to the other person. They paste it under "Join a shared folder" and choose a folder in their own vault; its name does not have to match yours.
+4. Approve each new device in the dashboard, your own included. Every device is approved once per share, with a separate fingerprint for each share, shown in the share's row while it waits.
+
+- Every member can read, change and delete everything in the share. Revisions are not signed, so members must trust each other. A deleted or overwritten file can be restored from its history.
+- Hidden folders (names starting with a dot, such as `.obsidian`) never sync through a share. A share's `.syncignore` sits at the top of the shared folder. With the whole vault shared, your vault key syncs only the settings folder between your own devices.
+- To remove someone, revoke their devices in the dashboard, then replace the share's key (the key icon) and send the new invite to everyone who stays. They join it into the same folder. Files the removed person already has stay with them.
+- Renaming a shared folder in Obsidian is followed on all your devices. If the folder is moved or deleted outside Obsidian, the share stops with "folder not found" and sends no deletions: move the folder back, or leave the share.
+- Each share is its own room: every member's devices count towards `max_peers_per_room` (default 8) and the mailbox quota. Raise both in the dashboard for larger groups, because every existing device answers a new device's first catch-up.
+- When two members change the same non-Markdown file at once, the newer modification time wins, so a wrong clock on one device can decide.
+
 ## Security model
 
 - **Encrypted:** note content, file paths and WebRTC signalling. The vault key never leaves your devices.
@@ -130,7 +147,7 @@ npm test && npm run e2e
 ## Known limitations
 
 - iOS cannot sync in the background. `RTCPeerConnection` support is not yet confirmed on a real device; without it, that device syncs through the mailbox only.
-- Not supported: a `.git` repository, headless devices, selective sync, live multi-user collaboration, multiple admins, automatic vault key rotation.
+- Not supported: a `.git` repository, headless devices, live co-editing (shared folders sync whole files when they are saved), read-only members, multiple admins, automatic vault key rotation.
 
 ## License
 

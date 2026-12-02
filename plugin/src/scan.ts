@@ -13,6 +13,39 @@ export const IGNORE_FILE = '.syncignore';
 
 const isGit = (path: string) => path.split('/').includes('.git');
 
+/** No empty, `.` or `..` segment and no NUL: a revision path that could leave its folder is never written. */
+export const isSafePath = (p: string) => !p.includes('\0') && p.split('/').every((s) => s && s !== '.' && s !== '..');
+
+/** Also safe on Windows, where `\` separates folders and `C:` names a drive: required of paths from other people. */
+export const isPortablePath = (p: string) => isSafePath(p) && !/[\\:]/.test(p);
+
+/**
+ * The adapter seen from inside folder `root`: paths in and out are relative to it.
+ * Throws while the folder is missing, so a moved or deleted shared folder is never reported as deleted files.
+ */
+export function rooted(a: ScanAdapter, root: string): ScanAdapter {
+	if (!root) return a;
+	const p = (x: string) => (x === '/' || x === '' ? root : `${root}/${x}`);
+	const strip = (x: string) => x.slice(root.length + 1);
+	const present = async () => {
+		if (!(await a.exists(root))) throw new Error(`folder not found: ${root}`);
+	};
+	return {
+		list: async (d) => {
+			await present();
+			const r = await a.list(p(d));
+			return { files: r.files.map(strip), folders: r.folders.map(strip) };
+		},
+		stat: async (x) => (await present(), a.stat(p(x))),
+		exists: async (x, s) => (await present(), a.exists(p(x), s)),
+		readBinary: (x) => a.readBinary(p(x)),
+		writeBinary: async (x, d, o) => (await present(), a.writeBinary(p(x), d, o)),
+		remove: (x) => a.remove(p(x)),
+		mkdir: (x) => a.mkdir(p(x)),
+		rmdir: (x, r) => a.rmdir(p(x), r),
+	};
+}
+
 /** Reports disk changes to the engine and applies the engine's writes to disk. */
 export class VaultScanner implements VaultIO {
 	private cache?: Cache;
@@ -23,6 +56,8 @@ export class VaultScanner implements VaultIO {
 		private adapter: ScanAdapter,
 		private engine: Pick<SyncEngine, 'recordLocal'>,
 		private store: Pick<Store, 'getMeta' | 'setMeta'>,
+		/** Paths this room never syncs, on top of `.syncignore`; folders are passed with a trailing slash. */
+		private skip?: (path: string) => boolean,
 	) {}
 
 	private async load(): Promise<Cache> {
@@ -34,7 +69,8 @@ export class VaultScanner implements VaultIO {
 	}
 
 	ignores(path: string): boolean {
-		return isGit(path) || (path !== IGNORE_FILE && this.rules.ignores(path));
+		if (!isSafePath(path) || isGit(path) || this.skip?.(path)) return true;
+		return path !== IGNORE_FILE && this.rules.ignores(path);
 	}
 
 	private async loadRules(): Promise<void> {
@@ -96,7 +132,7 @@ export class VaultScanner implements VaultIO {
 		const { files, folders } = await this.adapter.list(dir);
 		const out = files.filter((f) => !this.ignores(f));
 		// A folder rule only matches with the trailing slash; as in git, files under an ignored folder cannot be re-included.
-		for (const d of folders) if (!isGit(d) && !this.rules.ignores(d + '/')) out.push(...(await this.listAll(d)));
+		for (const d of folders) if (!isGit(d) && !this.skip?.(d + '/') && !this.rules.ignores(d + '/')) out.push(...(await this.listAll(d)));
 		return out;
 	}
 

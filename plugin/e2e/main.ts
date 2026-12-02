@@ -9,7 +9,7 @@
 import { decrypt, deriveKeys, fromBase64Url, generateIdentity, generateVaultKey, sha256Hex } from '../src/crypto';
 import { Mailbox } from '../src/mailbox';
 import { type Http, PeerManager, RelayClient, unpack } from '../src/peer';
-import { type ScanAdapter, VaultScanner } from '../src/scan';
+import { IGNORE_FILE, type ScanAdapter, VaultScanner, rooted } from '../src/scan';
 import { IdbStore } from '../src/store';
 import { type Conflict, SyncEngine } from '../src/sync';
 
@@ -74,8 +74,10 @@ class MemAdapter implements ScanAdapter {
 		this.files.set(path, f);
 		await this.persist(path, f);
 	}
-	async list(_dir: string) {
-		return { files: [...this.files.keys()], folders: [] };
+	/** Every file under `dir` at once (no folders), which the scanner handles the same way. */
+	async list(dir: string) {
+		const d = dir === '/' || dir === '' ? '' : `${dir}/`;
+		return { files: [...this.files.keys()].filter((p) => p.startsWith(d)), folders: [] };
 	}
 	async stat(path: string) {
 		const f = this.files.get(path);
@@ -93,10 +95,16 @@ class MemAdapter implements ScanAdapter {
 		this.files.delete(path);
 		await this.persist(path, null);
 	}
-	async mkdir() {}
-	async rmdir() {}
+	/** Only empty folders need keeping (a share's new folder); the others are implied by their files. */
+	dirs = new Set<string>();
+	async mkdir(path: string) {
+		this.dirs.add(path);
+	}
+	async rmdir(path: string) {
+		this.dirs.delete(path);
+	}
 	async exists(path: string) {
-		return this.files.has(path);
+		return this.files.has(path) || this.dirs.has(path) || [...this.files.keys()].some((p) => p.startsWith(`${path}/`));
 	}
 }
 
@@ -112,7 +120,14 @@ interface Meter {
 
 async function device(name: string, vaultKey: string) {
 	$('title').textContent = `device ${name}`;
-	const tickMs = Number(new URLSearchParams(location.search).get('tick') ?? 60_000);
+	const params = new URLSearchParams(location.search);
+	const tickMs = Number(params.get('tick') ?? 60_000);
+	// A share's room: `root` is its folder ('' for the whole vault); dot-folders never sync, as in the plugin.
+	const share = params.has('root');
+	const root = params.get('root') ?? '';
+	/** A vault path relative to the room, or null when outside it. */
+	const rel = (p: string) => (!root ? p : p.startsWith(`${root}/`) ? p.slice(root.length + 1) : null);
+	const rtc = params.get('rtc') !== '0';
 	const { roomId, signalKey, mailboxKey } = await deriveKeys(vaultKey);
 	const meter: Meter = { signal: {}, dcSent: 0, dcRecv: 0, maxBuffered: 0, maxLag: 0, puts: {} };
 	const st = {
@@ -196,7 +211,9 @@ async function device(name: string, vaultKey: string) {
 	st.peerId = id.peerId;
 
 	let engine: SyncEngine | null = null;
-	const scanner = new VaultScanner(adapter, { recordLocal: (...a) => engine!.recordLocal(...a) }, store);
+	const skip = share ? (p: string) => p.startsWith('.') && p !== IGNORE_FILE : undefined;
+	if (root) await adapter.mkdir(root); // as Session does for a share just joined
+	const scanner = new VaultScanner(rooted(adapter, root), { recordLocal: (...a) => engine!.recordLocal(...a) }, store, skip);
 	engine = new SyncEngine(store, scanner, id.peerId);
 	engine.onConflict = (c: Conflict) => st.conflicts.push({ path: c.path, kind: c.kind, winner: c.winner?.id ?? null });
 	await scanner.scanAll();
@@ -233,42 +250,50 @@ async function device(name: string, vaultKey: string) {
 		}
 	};
 	const pushes = coalesce(2000, () => void mail('push'));
-	const peers = new PeerManager({
-		relay,
-		signalKey,
-		selfId: id.peerId,
-		engine,
-		RTCPeerConnection: PC,
-		onState: (r) => {
-			if (st.relay !== r) log(`relay ${r}`);
-			st.relay = r;
-		},
-		onPeer: (p, ls) => {
-			log(`peer ${p.slice(0, 6)} ${ls}`);
-			st.linkEvents.push({ p, ls, t: performance.now() });
-			if (ls === 'gone') delete st.peers[p];
-			else st.peers[p] = ls;
-			if (ls === 'synced' || ls === 'gone') pushes();
-		},
-	});
+	// rtc=0: a platform without RTCPeerConnection, which syncs through the mailbox only (as Session does).
+	const peers = rtc
+		? new PeerManager({
+				relay,
+				signalKey,
+				selfId: id.peerId,
+				engine,
+				RTCPeerConnection: PC,
+				onState: (r) => {
+					if (st.relay !== r) log(`relay ${r}`);
+					st.relay = r;
+				},
+				onPeer: (p, ls) => {
+					log(`peer ${p.slice(0, 6)} ${ls}`);
+					st.linkEvents.push({ p, ls, t: performance.now() });
+					if (ls === 'gone') delete st.peers[p];
+					else st.peers[p] = ls;
+					if (ls === 'synced' || ls === 'gone') pushes();
+				},
+			})
+		: null;
 	const box = new Mailbox({
 		relay,
 		store,
 		engine,
 		mailboxKey,
 		selfId: id.peerId,
-		links: () => peers.links(),
+		links: () => peers?.links() ?? new Map(),
 		onBadBundle: (b) => st.errors.push(`bad bundle ${b}`),
 		onSkipped: (r) => st.errors.push(`too large ${r.path}`),
 	});
 	const propagate = coalesce(1000, () => {
-		peers.syncNow();
+		peers?.syncNow();
 		void mail('push');
 	});
 	const changed = (n: number) => n > 0 && propagate();
+	/** A vault event for `path`, routed like Session's: ignored outside the room's folder. */
+	const event = async (path: string) => {
+		const r = rel(path);
+		changed(r === null ? 0 : await scanner.onFileEvent(r));
+	};
 
 	st.phase = 'running';
-	peers.start();
+	peers?.start();
 	void mail('start');
 	setInterval(() => void (scanner.scanAll().then(changed), mail('receive')), tickMs);
 	setInterval(() => ($('state').textContent = JSON.stringify({ ...st, meter, vault: adapter.files.size }, null, 1)), 500);
@@ -286,7 +311,7 @@ async function device(name: string, vaultKey: string) {
 		/** Local edit, as Obsidian's modify/create event would report it. */
 		async write(path: string, content: string | Uint8Array) {
 			await adapter.set(path, typeof content === 'string' ? te.encode(content) : content);
-			changed(await scanner.onFileEvent(path));
+			await event(path);
 		},
 		/** Many files, then one scan (as a bulk copy into the vault and the next scan would). */
 		async writeMany(files: [string, string | Uint8Array][]) {
@@ -295,7 +320,7 @@ async function device(name: string, vaultKey: string) {
 		},
 		async remove(path: string) {
 			await adapter.remove(path);
-			changed(await scanner.onFileEvent(path));
+			await event(path);
 		},
 		async rename(from: string, to: string) {
 			const f = adapter.files.get(from)!;
@@ -319,11 +344,11 @@ async function device(name: string, vaultKey: string) {
 		/** Simulated network loss: relay socket and data channels gone, mailbox not reachable. */
 		goOffline() {
 			offline = true;
-			peers.stop();
+			peers?.stop();
 		},
 		goOnline() {
 			offline = false;
-			peers.start();
+			peers?.start();
 			void mail('receive');
 		},
 		resetMeter() {

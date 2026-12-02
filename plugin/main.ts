@@ -1,23 +1,34 @@
-import { type App, Component, Platform, Plugin, TFile, getLanguage, requestUrl, setIcon } from 'obsidian';
+import { type App, Component, Platform, Plugin, TFile, TFolder, getLanguage, requestUrl, setIcon } from 'obsidian';
 import { deriveKeys, generateIdentity, generateVaultKey, sha256Hex } from './src/crypto';
 import { DeletedFileModal, HistoryModal } from './src/history';
 import { BUILTIN, I18n, pickLocale, readCache, refreshServerLocales } from './src/i18n';
 import { Mailbox } from './src/mailbox';
 import { type NotifyPrefs, normalizeNotifyPrefs, notify, setNotifyPrefs } from './src/notify';
 import { type Http, type PeerConnectionCtor, PeerManager, RelayClient, type WebSocketCtor } from './src/peer';
-import { VaultScanner } from './src/scan';
+import { type ScanAdapter, VaultScanner, rooted } from './src/scan';
 import {
+	type Invite,
 	type Settings,
 	type Setup,
+	type Share,
+	type ShareRoom,
 	SETUP_ACTION,
+	SHARE_ACTION,
 	SyncSettingTab,
 	confirmDialog,
+	inFolder,
+	normalizeFolder,
 	normalizeRelayUrl,
 	normalizeSettings,
 	isVaultKey,
+	parseInvite,
 	parseSetup,
+	promptShareFolder,
+	shareConflict,
+	shareSkip,
+	vaultSkip,
 } from './src/settings';
-import { Coalescer, KeyedDebouncer, OVERALL_ICON, StatusModal, StatusStore, conflictLines, errorOf, overall } from './src/status';
+import { Coalescer, KeyedDebouncer, OVERALL_ICON, OVERALL_RANK, StatusModal, StatusStore, conflictLines, errorOf, overall } from './src/status';
 import { IdbStore } from './src/store';
 import { type Conflict, SyncEngine } from './src/sync';
 
@@ -52,10 +63,14 @@ export interface SessionEnv {
 	onWrite: (path: string, deleted: boolean) => void;
 	/** Set while this device has joined an existing vault and holds no other device's revisions yet; called once it does. */
 	onJoined?: () => void;
+	/** A share's room instead of the vault's own: its relay and key, with paths relative to its folder. */
+	share?: Pick<Share, 'relayUrl' | 'key' | 'folder'>;
+	/** Paths this room leaves alone; see VaultScanner. */
+	skip?: (path: string) => boolean;
 }
 
 /**
- * One running sync: store, engine, scanner, peers and mailbox for the current relay and vault key.
+ * One running sync: store, engine, scanner, peers and mailbox for one room (the vault's own, or a share's).
  * Its events, intervals and DOM listeners are registered on itself, so unloading it removes them all.
  */
 export class Session extends Component {
@@ -66,6 +81,9 @@ export class Session extends Component {
 	mailbox: Mailbox | null = null;
 	relay: RelayClient | null = null;
 	peerId = '';
+	/** The folder this room syncs; '' for the whole vault. */
+	readonly root: string;
+	private adapter: ScanAdapter;
 	private closed = false;
 	private mailboxStarted = false;
 	private debounce = new KeyedDebouncer(DEBOUNCE_MS);
@@ -74,21 +92,51 @@ export class Session extends Component {
 
 	constructor(private env: SessionEnv) {
 		super();
+		this.root = env.share?.folder ?? '';
+		this.adapter = rooted(env.app.vault.adapter, this.root);
+	}
+
+	/** `path` relative to this room, or null when it is outside the room's folder. */
+	rel(path: string): string | null {
+		if (!this.root) return path;
+		return inFolder(path, this.root) ? path.slice(this.root.length + 1) : null;
+	}
+
+	/** A room path as a vault path. */
+	full(path: string): string {
+		return this.root ? `${this.root}/${path}` : path;
+	}
+
+	/** `path` (a vault path) is synced by this room. */
+	owns(path: string): boolean {
+		const rel = this.rel(path);
+		return rel !== null && !this.env.skip?.(rel);
 	}
 
 	/** Open store, build engine and scanner, scan once, then start peers and mailbox. */
 	async begin(): Promise<void> {
 		const { env } = this;
 		const s = env.settings();
-		const baseUrl = normalizeRelayUrl(s.relayUrl);
-		if (!baseUrl || !isVaultKey(s.vaultKey)) throw new Error('not configured');
+		const baseUrl = normalizeRelayUrl(env.share?.relayUrl ?? s.relayUrl);
+		const key = env.share?.key ?? s.vaultKey;
+		if (!baseUrl || !isVaultKey(key)) throw new Error('not configured');
 		env.status.reset('starting');
 		env.status.update((st) => (st.webrtc = !!env.RTCPeerConnection));
-		const { roomId, signalKey, mailboxKey } = await deriveKeys(s.vaultKey);
+		const { roomId, signalKey, mailboxKey } = await deriveKeys(key);
 		// One database per vault and room: a new vault key starts with a fresh history, identity and mailbox cursor.
 		const store = await IdbStore.open(`${env.dbPrefix}-${roomId}`);
 		if (this.closed) return store.close();
 		this.store = store;
+		// A share just joined gets its folder; one that has synced before and lost it stays stopped rather than send deletes.
+		const vaultAdapter = env.app.vault.adapter;
+		if (this.root && !(await vaultAdapter.exists(this.root)) && !Object.keys(await store.vector()).length) {
+			const parts = this.root.split('/');
+			for (let i = 1; i <= parts.length; i++) {
+				const dir = parts.slice(0, i).join('/');
+				if (!(await vaultAdapter.exists(dir))) await vaultAdapter.mkdir(dir);
+			}
+		}
+		if (this.closed) return;
 		let id = await store.getMeta<Identity>(IDENTITY);
 		if (!id) {
 			const g = await generateIdentity();
@@ -113,7 +161,7 @@ export class Session extends Component {
 			}
 			return engine!.recordLocal(path, data, mtime, renamedFrom);
 		};
-		const scanner = new VaultScanner(env.app.vault.adapter, { recordLocal }, store);
+		const scanner = new VaultScanner(this.adapter, { recordLocal }, store, env.skip);
 		engine = new SyncEngine(store, scanner, selfId);
 		engine.onConflict = env.onConflict;
 		engine.onWrite = env.onWrite;
@@ -155,12 +203,18 @@ export class Session extends Component {
 		});
 
 		const { vault } = env.app;
-		const file = (path: string) => this.debounce.schedule(path, () => void this.guard(scanner.onFileEvent(path), 'error.event'));
-		this.registerEvent(vault.on('create', (f) => file(f.path)));
-		this.registerEvent(vault.on('modify', (f) => file(f.path)));
-		this.registerEvent(vault.on('delete', (f) => file(f.path)));
+		const file = (path: string | null) => path !== null && this.debounce.schedule(path, () => void this.guard(scanner.onFileEvent(path), 'error.event'));
+		this.registerEvent(vault.on('create', (f) => file(this.rel(f.path))));
+		this.registerEvent(vault.on('modify', (f) => file(this.rel(f.path))));
+		this.registerEvent(vault.on('delete', (f) => file(this.rel(f.path))));
 		this.registerEvent(
-			vault.on('rename', (f, oldPath) => this.debounce.schedule(f.path, () => void this.guard(scanner.onRename(oldPath, f.path).then(() => 1), 'error.event'))),
+			vault.on('rename', (f, oldPath) => {
+				const to = this.rel(f.path);
+				const from = this.rel(oldPath);
+				// Moved across this room's edge: here it only appeared or disappeared.
+				if (to === null || from === null) return file(to ?? from);
+				this.debounce.schedule(to, () => void this.guard(scanner.onRename(from, to).then(() => 1), 'error.event'));
+			}),
 		);
 		this.registerInterval(window.setInterval(() => void this.tick(), TICK_MS));
 		this.registerDomEvent(document, 'visibilitychange', () => {
@@ -270,11 +324,11 @@ export class Session extends Component {
 		await this.mail('push');
 	}
 
-	/** Paths with history whose file does not exist now. */
+	/** Vault paths with history whose file does not exist now. */
 	async deletedPaths(): Promise<string[]> {
 		if (!this.store) return [];
 		const out: string[] = [];
-		for (const p of await this.store.paths()) if (!(await this.env.app.vault.adapter.exists(p))) out.push(p);
+		for (const p of await this.store.paths()) if (!(await this.adapter.exists(p))) out.push(this.full(p));
 		return out.sort();
 	}
 
@@ -292,8 +346,11 @@ export default class PeerVaultSync extends Plugin {
 	settings: Settings = normalizeSettings(null);
 	i18n = new I18n();
 	t = this.i18n.t;
+	/** The vault's own room: this user's devices. */
 	status = new StatusStore();
 	session: Session | null = null;
+	/** One room per shared folder, each with its own status. */
+	shareRooms: (ShareRoom & { session: Session })[] = [];
 	private ribbon: HTMLElement | null = null;
 	private statusBar: HTMLElement | null = null;
 	private restartTimer: number | null = null;
@@ -336,6 +393,12 @@ export default class PeerVaultSync extends Plugin {
 			if (typeof r === 'string') notify(this.t(r));
 			else void this.confirmJoin(r);
 		});
+		this.registerObsidianProtocolHandler(SHARE_ACTION, (p) => {
+			const r = parseInvite(p.relay, p.key, p.name);
+			if (typeof r === 'string') notify(this.t(r));
+			else void this.joinShare(r);
+		});
+		this.registerEvent(this.app.vault.on('rename', (f, oldPath) => f instanceof TFolder && void this.onFolderRename(oldPath, f.path)));
 		this.registerEvent(
 			this.app.workspace.on('file-menu', (menu, file) => {
 				if (!(file instanceof TFile)) return;
@@ -350,7 +413,7 @@ export default class PeerVaultSync extends Plugin {
 
 		this.app.workspace.onLayoutReady(() => {
 			this.restart();
-			if (this.status.s.phase === 'unconfigured') notify(this.t('notice.notConfigured'));
+			if (!this.sessions().length) notify(this.t('notice.notConfigured'));
 			void this.refreshLanguages();
 		});
 	}
@@ -364,43 +427,111 @@ export default class PeerVaultSync extends Plugin {
 
 	async onExternalSettingsChange(): Promise<void> {
 		const next = normalizeSettings(await this.loadData());
-		const changed = next.relayUrl !== this.settings.relayUrl || next.vaultKey !== this.settings.vaultKey;
+		const prev = this.settings;
+		const changed = next.relayUrl !== prev.relayUrl || next.vaultKey !== prev.vaultKey || JSON.stringify(next.shares) !== JSON.stringify(prev.shares);
+		// A shared folder renamed on another of this user's devices: rename it here too, or its room would stop.
+		const moves = next.shares.flatMap((n) => {
+			const o = prev.shares.find((x) => x.key === n.key);
+			return o && o.folder && n.folder && o.folder !== n.folder ? [[o.folder, n.folder] as const] : [];
+		});
 		Object.assign(this.settings, next);
-		if (changed) this.restart();
+		if (!changed) return;
+		for (const [from, to] of moves) {
+			const f = this.app.vault.getAbstractFileByPath(from);
+			if (!(f instanceof TFolder) || this.app.vault.getAbstractFileByPath(to)) continue;
+			try {
+				await this.app.vault.rename(f, to);
+			} catch (e) {
+				console.warn('peer-vault-sync: could not rename shared folder', e);
+			}
+		}
+		this.restart();
 	}
 
 	async saveSettings(): Promise<void> {
 		await this.saveData(this.settings);
 	}
 
-	/** Stops the running session, if any, and starts a new one when relay and key are set. */
+	/** Stops every running session and starts one for the vault (when relay and key are set) and one per share. */
 	restart(): void {
-		if (this.session) this.removeChild(this.session);
+		for (const s of this.sessions()) this.removeChild(s);
 		this.session = null;
+		this.shareRooms = [];
 		const s = this.settings;
-		if (!normalizeRelayUrl(s.relayUrl) || !isVaultKey(s.vaultKey)) return this.status.reset('unconfigured');
-		const session = new Session({
+		const base = {
 			app: this.app,
 			settings: () => this.settings,
 			dbPrefix: `pvs-${this.dbId()}`,
-			http: (r) => requestUrl({ ...r, throw: false }),
+			http: (r: Parameters<Http>[0]) => requestUrl({ ...r, throw: false }),
 			WebSocket: window.WebSocket,
 			RTCPeerConnection: (window as { RTCPeerConnection?: PeerConnectionCtor }).RTCPeerConnection,
-			status: this.status,
-			onConflict: (c) => this.conflicts.push(c),
-			onWrite: (path) => this.onWrite(path),
-			onJoined: this.app.loadLocalStorage(LS_JOINING) ? () => this.app.saveLocalStorage(LS_JOINING, null) : undefined,
-		});
-		this.session = session;
+		};
+		if (normalizeRelayUrl(s.relayUrl) && isVaultKey(s.vaultKey))
+			this.session = this.start({
+				...base,
+				status: this.status,
+				onConflict: (c) => this.conflicts.push(c),
+				onWrite: (path) => this.onWrite(path),
+				onJoined: this.app.loadLocalStorage(LS_JOINING) ? () => this.app.saveLocalStorage(LS_JOINING, null) : undefined,
+				skip: vaultSkip(s.shares, this.app.vault.configDir),
+			});
+		else this.status.reset('unconfigured');
+		const cfg = this.app.vault.configDir;
+		for (const share of s.shares) {
+			const status = new StatusStore();
+			status.subscribe(() => this.renderIndicator());
+			const session: Session = this.start({
+				...base,
+				status,
+				share,
+				// The config folder holds every key: never in a share, even if its name has no leading dot.
+				skip: (p) => shareSkip(p) || inFolder(share.folder ? `${share.folder}/${p}` : p, cfg),
+				onConflict: (c) => this.conflicts.push({ ...c, path: session.full(c.path) }),
+				onWrite: () => undefined,
+			});
+			this.shareRooms.push({ share, session, status });
+		}
+		this.renderIndicator();
+	}
+
+	private start(env: SessionEnv): Session {
+		const session = new Session(env);
 		this.addChild(session);
 		session.begin().catch((e) => {
-			if (this.session !== session) return;
+			if (!this.sessions().includes(session)) return;
 			console.error('peer-vault-sync: start failed', e);
-			this.status.update((st) => (st.phase = 'stopped'));
+			env.status.update((st) => (st.phase = 'stopped'));
 			const { key, vars } = errorOf(e, 'error.start');
-			this.status.error(key, vars);
+			env.status.error(key, vars);
 			notify(this.t(key, vars));
 		});
+		return session;
+	}
+
+	/** Every running room: the vault's own first, then the shares. */
+	sessions(): Session[] {
+		return [...(this.session ? [this.session] : []), ...this.shareRooms.map((r) => r.session)];
+	}
+
+	/** The room a vault path belongs to: a share whose folder holds it, otherwise the vault's own. */
+	private owner(path: string): Session | null {
+		return this.shareRooms.find(({ session }) => session.owns(path))?.session ?? this.session;
+	}
+
+	/** A shared folder (or a folder above it) was renamed here: follow it, so the room does not stop. */
+	private async onFolderRename(oldPath: string, newPath: string): Promise<void> {
+		const lo = oldPath.toLowerCase();
+		const next = this.settings.shares.map((s) => {
+			const f = s.folder.toLowerCase();
+			return s.folder && (f === lo || f.startsWith(`${lo}/`)) ? { ...s, folder: newPath + s.folder.slice(oldPath.length) } : s;
+		});
+		if (next.every((s, i) => s === this.settings.shares[i])) return;
+		// Moved somewhere it cannot be shared from (e.g. into .trash): keep the old folder, so the room stops instead of syncing.
+		const valid = normalizeSettings({ ...this.settings, shares: next }).shares;
+		if (valid.length !== next.length) return;
+		this.settings.shares = valid;
+		this.restart();
+		await this.saveSettings();
 	}
 
 	requestRestart(): void {
@@ -430,12 +561,19 @@ export default class PeerVaultSync extends Plugin {
 
 	private showConflicts(cs: Conflict[]): void {
 		const f = createFragment();
-		for (const line of conflictLines(this.t, cs, this.session?.peerId ?? '')) f.createDiv({ text: line });
+		for (const line of conflictLines(this.t, cs, new Set(this.sessions().map((s) => s.peerId)))) f.createDiv({ text: line });
 		notify(f, 20_000);
 	}
 
+	/** The room the status window shows: the vault's own, or the first share when only shares are set up. */
+	private mainRoom(): { session: Session | null; status: StatusStore } {
+		return this.session || !this.shareRooms.length ? { session: this.session, status: this.status } : this.shareRooms[0]!;
+	}
+
 	private renderIndicator(): void {
-		const o = overall(this.status.s);
+		const stores = [...(this.session || !this.shareRooms.length ? [this.status] : []), ...this.shareRooms.map((r) => r.status)];
+		// The worst room decides.
+		const o = stores.map((x) => overall(x.s)).sort((a, b) => OVERALL_RANK.indexOf(a) - OVERALL_RANK.indexOf(b))[0]!;
 		const label = `${this.t('ribbon.title')}: ${this.t(`status.overall.${o}`)}`;
 		if (this.ribbon) {
 			setIcon(this.ribbon, OVERALL_ICON[o]);
@@ -450,14 +588,15 @@ export default class PeerVaultSync extends Plugin {
 	}
 
 	private openStatus(): void {
+		const room = this.mainRoom();
 		new StatusModal({
 			app: this.app,
-			status: this.status,
+			status: room.status,
 			t: this.t,
 			syncNow: () => this.syncNow(),
 			pendingBundles: async () => {
 				try {
-					return (await this.session?.relay?.listBundles())?.length ?? null;
+					return (await room.session?.relay?.listBundles())?.length ?? null;
 				} catch {
 					return null;
 				}
@@ -466,25 +605,25 @@ export default class PeerVaultSync extends Plugin {
 	}
 
 	rescan(): void {
-		void this.session?.syncNow();
+		for (const s of this.sessions()) void s.syncNow();
 	}
 
 	private syncNow(): void {
-		if (!this.session) return void notify(this.t('notice.notConfigured'));
+		if (!this.sessions().length) return void notify(this.t('notice.notConfigured'));
 		notify(this.t('notice.syncStarted'));
-		void this.session.syncNow();
+		this.rescan();
 	}
 
-	private running(): Session | null {
-		const s = this.session;
+	private running(s: Session | null): Session | null {
 		if (s?.store && s.scanner) return s;
 		notify(this.t('notice.notRunning'));
 		return null;
 	}
 
-	openHistory(path: string): void {
-		const s = this.running();
-		if (!s?.store || !s.scanner) return;
+	openHistory(vaultPath: string): void {
+		const s = this.running(this.owner(vaultPath));
+		const path = s?.rel(vaultPath);
+		if (!s?.store || !s.scanner || path == null) return;
 		const scanner = s.scanner;
 		new HistoryModal(
 			{
@@ -501,9 +640,11 @@ export default class PeerVaultSync extends Plugin {
 	}
 
 	private async openDeleted(): Promise<void> {
-		const s = this.running();
-		if (!s) return;
-		new DeletedFileModal(this.app, this.t, await s.deletedPaths(), (p) => this.openHistory(p)).open();
+		const all = this.sessions().filter((s) => s.store && s.scanner);
+		if (!all.length) return void notify(this.t('notice.notRunning'));
+		// A share whose folder is missing lists nothing rather than everything.
+		const paths = (await Promise.all(all.map((s) => s.deletedPaths().catch(() => [])))).flat().sort();
+		new DeletedFileModal(this.app, this.t, paths, (p) => this.openHistory(p)).open();
 	}
 
 	// ---------- pairing ----------
@@ -544,6 +685,7 @@ export default class PeerVaultSync extends Plugin {
 		const { t } = this;
 		if (setup.vaultKey === this.settings.vaultKey && setup.relayUrl === normalizeRelayUrl(this.settings.relayUrl))
 			return void notify(t('setup.alreadyPaired'));
+		if (this.settings.shares.some((s) => s.key === setup.vaultKey)) return void notify(t('share.error.key'));
 		const body = [t('setup.confirm.relay', { relay: setup.relayUrl }), t('setup.confirm.vault', { vault: this.app.vault.getName() })];
 		if (this.settings.vaultKey && this.settings.vaultKey !== setup.vaultKey) body.push(t('setup.confirm.replaceKey'));
 		const files = this.app.vault.getFiles().length;
@@ -557,6 +699,78 @@ export default class PeerVaultSync extends Plugin {
 		await this.saveSettings();
 		this.restart();
 		notify(t('setup.joined'));
+	}
+
+	// ---------- shares ----------
+
+	private async saveShares(shares: Share[]): Promise<void> {
+		this.settings.shares = shares;
+		await this.saveSettings();
+		this.restart();
+	}
+
+	/** Shares `input` ('' for the whole vault) through this vault's relay under a new key. Returns an error key, or null. */
+	async createShare(input: string): Promise<string | null> {
+		const { t, settings } = this;
+		const relayUrl = normalizeRelayUrl(settings.relayUrl);
+		if (!relayUrl) return 'settings.pair.share.needRelay';
+		// The whole vault only on purpose: "/" rather than an empty field.
+		const folder = input.trim() ? normalizeFolder(input) : null;
+		if (folder === null) return 'share.error.folder';
+		const share: Share = { name: folder || this.app.vault.getName(), relayUrl, key: generateVaultKey(), folder };
+		const err = shareConflict(share, settings.shares, settings.vaultKey);
+		if (err) return err;
+		const body = [t(folder ? 'share.create.body' : 'share.create.bodyVault', { folder })];
+		if (!(await confirmDialog(this.app, { title: t('share.create.title'), body, confirm: t('share.create.button'), cancel: t('common.cancel') }))) return null;
+		await this.saveShares([...settings.shares, share]);
+		notify(t('share.created'));
+		return null;
+	}
+
+	/** From a pasted invite or an obsidian:// link: never applied without the user choosing a folder. */
+	async joinShare(invite: Invite): Promise<void> {
+		const { t, settings } = this;
+		if (invite.key === settings.vaultKey || settings.shares.some((s) => s.key === invite.key)) return void notify(t('share.alreadyJoined'));
+		const input = await promptShareFolder(this.app, t, invite);
+		if (input === null) return;
+		const folder = input.trim() ? normalizeFolder(input) : null;
+		if (folder === null) return void notify(t('share.error.folder'));
+		// The same folder again: the share's key was replaced, so this one takes the old one's place.
+		const others = settings.shares.filter((s) => s.folder.toLowerCase() !== folder.toLowerCase());
+		const share: Share = { name: invite.name || folder || this.app.vault.getName(), relayUrl: invite.relayUrl, key: invite.key, folder };
+		const err = shareConflict(share, others, settings.vaultKey);
+		if (err) return void notify(t(err));
+		await this.saveShares([...others, share]);
+		notify(t(others.length < settings.shares.length ? 'share.rekeyed' : 'share.joined'));
+	}
+
+	/** This device stops syncing the folder; its files stay. */
+	async leaveShare(share: Share): Promise<void> {
+		const { t } = this;
+		const ok = await confirmDialog(this.app, {
+			title: t('share.leave.title'),
+			body: [t('share.leave.body', { name: share.name })],
+			confirm: t('share.leave.button'),
+			cancel: t('common.cancel'),
+			danger: true,
+		});
+		if (ok) await this.saveShares(this.settings.shares.filter((s) => s.key !== share.key));
+	}
+
+	/** A new key cuts off everyone holding the old one (e.g. a removed member); the others need the new invite. Returns the new share. */
+	async rekeyShare(share: Share): Promise<Share | null> {
+		const { t } = this;
+		const ok = await confirmDialog(this.app, {
+			title: t('share.rekey.title'),
+			body: [t('share.rekey.body1'), t('share.rekey.body2')],
+			confirm: t('share.rekey.button'),
+			cancel: t('common.cancel'),
+			danger: true,
+		});
+		if (!ok) return null;
+		const next = { ...share, key: generateVaultKey() };
+		await this.saveShares(this.settings.shares.map((s) => (s.key === share.key ? next : s)));
+		return next;
 	}
 
 	// ---------- notices ----------

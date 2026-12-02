@@ -21,13 +21,14 @@ const conflict = (path: string, kind: 'merge' | 'pick', winner?: string): Confli
 
 test('conflicts become one notice', () => {
 	const { t } = new I18n();
-	expect(conflictLines(t, [conflict('a.md', 'merge')], 'self')).toEqual([
+	expect(conflictLines(t, [conflict('a.md', 'merge')], new Set(['self']))).toEqual([
 		'Sync resolved a conflict:',
 		'a.md: edits from both sides were merged',
 		'The other version is kept in the file history (View file history).',
 	]);
 	const many = [conflict('a.md', 'pick', 'self'), conflict('b.png', 'pick', ID), ...['c', 'd', 'e', 'f', 'g'].map((p) => conflict(`${p}.md`, 'merge'))];
-	const lines = conflictLines(t, many, 'self');
+	// One device id per room: a share's id is "this device" too.
+	const lines = conflictLines(t, many, new Set(['vault', 'self']));
 	expect(lines[0]).toBe('Sync resolved 7 conflicts:');
 	expect(lines[1]).toBe('a.md: kept the version from this device');
 	expect(lines[2]).toBe('b.png: kept the version from device 0123 4567');
