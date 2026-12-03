@@ -57,21 +57,26 @@ async function signingKey(url: string, kid: string): Promise<Jwk | undefined> {
 export async function verifyAccess(req: Request, access: Access): Promise<string | null> {
 	const parts = req.headers.get('Cf-Access-Jwt-Assertion')?.split('.');
 	if (parts?.length !== 3) return null;
+	// The reason goes to the Worker log (wrangler tail), never the token; an AUD shows only its last 6 characters.
+	const refuse = (why: string) => (console.warn(`access token refused: ${why}`), null);
 	try {
 		const json = (s: string) => JSON.parse(new TextDecoder().decode(unb64(s)));
 		const head = json(parts[0]);
 		const claims = json(parts[1]);
 		// Fixed algorithm, checked before any key is used: never alg=none or HS256.
-		if (head.alg !== 'RS256' || typeof head.kid !== 'string') return null;
+		if (head.alg !== 'RS256' || typeof head.kid !== 'string') return refuse(`alg ${head.alg}`);
 		const jwk = await signingKey(`${access.issuer}/cdn-cgi/access/certs`, head.kid);
-		if (!jwk) return null;
+		if (!jwk) return refuse(`no key ${head.kid} at ${access.issuer}`);
 		const key = await crypto.subtle.importKey('jwk', jwk, { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }, false, ['verify']);
-		if (!(await crypto.subtle.verify('RSASSA-PKCS1-v1_5', key, unb64(parts[2]), new TextEncoder().encode(`${parts[0]}.${parts[1]}`)))) return null;
+		if (!(await crypto.subtle.verify('RSASSA-PKCS1-v1_5', key, unb64(parts[2]), new TextEncoder().encode(`${parts[0]}.${parts[1]}`)))) return refuse('signature');
 		const now = Date.now() / 1000;
 		const aud: unknown[] = Array.isArray(claims.aud) ? claims.aud : [claims.aud];
-		if (claims.iss !== access.issuer || !aud.includes(access.aud) || !(claims.exp > now) || (claims.nbf !== undefined && !(claims.nbf <= now))) return null;
+		const tail = (a: unknown) => `…${String(a).slice(-6)}`;
+		if (claims.iss !== access.issuer) return refuse(`iss ${claims.iss} != ${access.issuer}`);
+		if (!aud.includes(access.aud)) return refuse(`aud ${aud.map(tail).join(',')} != ${tail(access.aud)}`);
+		if (!(claims.exp > now) || (claims.nbf !== undefined && !(claims.nbf <= now))) return refuse(`expired or not yet valid (exp ${claims.exp}, nbf ${claims.nbf})`);
 		return typeof claims.email === 'string' ? claims.email : '';
-	} catch {
-		return null; // malformed token, or the certs could not be fetched
+	} catch (e) {
+		return refuse(`malformed token or certs unavailable: ${e instanceof Error ? e.message : e}`);
 	}
 }
