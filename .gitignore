@@ -9,3 +9,8 @@ relay/web/node_modules/
 test-vaults/
 relay/worker-configuration.d.ts
 relay/wrangler.local.jsonc
+
+# local notes and packaged builds
+deploy-scripts-privacy-review.md
+release/
+shared-folders-plan.md
