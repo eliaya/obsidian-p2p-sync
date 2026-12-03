@@ -10,7 +10,7 @@ Sync a whole Obsidian vault between your own devices: notes, attachments, and th
 ## Features
 
 - Syncs the whole vault, including hidden folders, on desktop and mobile.
-- End-to-end encryption. The relay never sees note content, file paths or keys.
+- End-to-end encryption. The relay never sees note content, file paths or keys; the one exception is a share's name, see the security model.
 - Concurrent edits to Markdown are three-way merged. Overlapping edits and non-text files take the newest version, and the other stays in history.
 - Per-file history (compare, restore, restore deleted files).
 - Ignore rules in gitignore format (`.syncignore`).
@@ -94,7 +94,7 @@ Share one folder, or the whole vault, with other people through your relay. Each
 1. Update the plugin on every device involved first. Older versions drop the list of shares from the plugin settings, and that loss then syncs to your other devices.
 2. In the plugin settings under "Shared folders", enter the folder path (for example `Projects/Team`, or `/` for the whole vault) and select "Share". Your other devices join the share by themselves.
 3. Select "Invite" and send the invite to the other person. They paste it under "Join a shared folder" and choose a folder in their own vault; its name does not have to match yours.
-4. Approve each new device in the dashboard, your own included. Every device is approved once per share, with a separate fingerprint for each share, shown in the share's row while it waits.
+4. Approve each new device in the dashboard, your own included. Every device is approved once per share, with a separate fingerprint for each share, shown in the share's row while it waits. The dashboard's Rooms page lists the vault and each share by name, and a waiting device shows which one it wants to join.
 
 - Every member can read, change and delete everything in the share. Revisions are not signed, so members must trust each other. A deleted or overwritten file can be restored from its history.
 - Hidden folders (names starting with a dot, such as `.obsidian`) never sync through a share. A share's `.syncignore` sits at the top of the shared folder. With the whole vault shared, your vault key syncs only the settings folder between your own devices.
@@ -106,7 +106,7 @@ Share one folder, or the whole vault, with other people through your relay. Each
 ## Security model
 
 - **Encrypted:** note content, file paths and WebRTC signalling. The vault key never leaves your devices.
-- **Visible to the relay:** room hash, device public keys and IPs, connection times, bundle sizes and times, and the labels and settings you enter in the dashboard.
+- **Visible to the relay:** room hash, device public keys and IPs, connection times, bundle sizes and times, whether each room is a vault or a share, and the labels and settings you enter in the dashboard. A share's name is visible too: the plugin tells the relay when it connects, and by default it is the folder path the share was created from, or the vault's name for a whole-vault share. The relay stores it encrypted with its own key and shows it in the dashboard; to keep it private, share a folder with a meaningless name.
 - **The vault key is the access key.** Treat the setup code, QR code and link like a password. Revoking a device does not revoke the key, so if a device is lost, generate a new vault key and pair every device again.
 - Mailbox bundles stay in R2 until every device has fetched them or they expire (default 30 days). The dashboard is behind Cloudflare Access; the relay stores no admin password.
 

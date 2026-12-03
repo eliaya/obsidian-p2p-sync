@@ -2,7 +2,7 @@ import { useInfiniteQuery, useQuery } from '@tanstack/react-query'
 import { getRouteApi, useNavigate } from '@tanstack/react-router'
 import { Loader2, ScrollText } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
-import { api, type AuditEntry, peersQuery } from '@/lib/api'
+import { api, type AuditEntry, peersQuery, roomsQuery } from '@/lib/api'
 import { formatBytes, formatDateTime, formatRelative } from '@/lib/format'
 import { Button } from '@/components/ui/button'
 import { Label } from '@/components/ui/label'
@@ -10,6 +10,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { Page } from '@/components/layout/page'
 import { EmptyState, ErrorState, LoadingRows } from '@/components/states'
+import { RoomName } from '../rooms/parts'
 
 const route = getRouteApi('/_authenticated/audit')
 
@@ -24,6 +25,7 @@ export const EVENTS = [
   'peer_approve',
   'peer_revoke',
   'peer_delete',
+  'room_rename',
   'setting_change',
   'i18n_change',
 ]
@@ -36,6 +38,8 @@ export function Audit() {
   const navigate = useNavigate()
   const peers = useQuery(peersQuery)
   const byHash = new Map(peers.data?.map((p) => [p.id, p]) ?? [])
+  const rooms = useQuery(roomsQuery)
+  const byRoom = new Map(rooms.data?.map((r) => [r.room, r]) ?? [])
   // Known peers by their fingerprint (as on the Peers page); deleted ones only by their row hash.
   const short = (hash: string) => {
     const p = byHash.get(hash)
@@ -152,7 +156,9 @@ export function Audit() {
                         </time>
                       </TableCell>
                       <TableCell title={r.event} className='min-w-28 whitespace-normal'>{eventLabel(r.event)}</TableCell>
-                      <TableCell className='hidden font-mono text-xs md:table-cell'>{r.room ?? '—'}</TableCell>
+                      <TableCell className='hidden max-w-48 md:table-cell'>
+                        {r.room === null ? '—' : byRoom.has(r.room) ? <RoomName {...byRoom.get(r.room)!} /> : <span className='font-mono text-xs'>{r.room}</span>}
+                      </TableCell>
                       <TableCell>
                         {r.peer ? (
                           <span className='flex items-center gap-2'>

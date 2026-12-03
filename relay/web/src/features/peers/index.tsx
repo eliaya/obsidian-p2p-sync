@@ -41,10 +41,13 @@ import {
 import { DataTableColumnHeader, DataTablePagination, DataTableToolbar } from '@/components/data-table'
 import { Page } from '@/components/layout/page'
 import { EmptyState, ErrorState, LoadingRows } from '@/components/states'
+import { KIND_ICON, RoomName, roomLabel } from '../rooms/parts'
 import { type DialogState, type PeerAction, PeerDialogs, peerName, usePeerMutation } from './dialogs'
 import { CopyButton, Fingerprint, OnlineBadge, StatusBadge } from './parts'
 
 const route = getRouteApi('/_authenticated/peers')
+
+const roomOf = (p: Peer) => ({ kind: p.roomKind, name: p.roomName, room: p.room })
 
 // Label or fingerprint; spaces ignored so a grouped fingerprint can be pasted.
 const search: FilterFn<Peer> = (row, _id, value: string) => {
@@ -96,14 +99,18 @@ function PendingList({ peers, onAction }: { peers: Peer[]; onAction: (a: PeerAct
         {peers.map((p) => (
           <li
             key={p.id}
-            className='space-y-3 rounded-lg border border-s-4 border-s-amber-500 bg-card p-4 shadow-xs'
+            className='min-w-0 space-y-3 rounded-lg border border-s-4 border-s-amber-500 bg-card p-4 shadow-xs'
           >
             <div className='flex flex-wrap items-center justify-between gap-2 text-sm'>
               <span className='font-medium'>{p.label || t('peer.unnamed')}</span>
-              <span className='text-muted-foreground'>
-                {t('peers.pending.meta', { room: p.room, when: formatRelative(p.firstSeen) })}
-              </span>
+              <time className='text-muted-foreground' dateTime={new Date(p.firstSeen).toISOString()} title={formatDateTime(p.firstSeen)}>
+                {formatRelative(p.firstSeen)}
+              </time>
             </div>
+            <p className='flex min-w-0 items-center gap-1.5 text-sm'>
+              <span className='shrink-0 text-muted-foreground'>{t('peers.pending.joins')}</span>
+              <RoomName {...roomOf(p)} />
+            </p>
             <div className='flex items-start gap-1'>
               <div className='flex-1'>
                 <Fingerprint id={p.peerId} large />
@@ -192,11 +199,14 @@ function RowActions({ peer, onAction: open }: { peer: Peer; onAction: (a: PeerAc
 
 function PeerTable({ peers, onAction }: { peers: Peer[]; onAction: (a: PeerAction, p: Peer) => void }) {
   const { t, i18n } = useTranslation()
-  const { status } = route.useSearch()
+  const { status, room } = route.useSearch()
   const isMobile = useIsMobile()
   const [sorting, setSorting] = useState<SortingState>([])
   const [globalFilter, setGlobalFilter] = useState('')
-  const [columnFilters, setColumnFilters] = useState<ColumnFiltersState>(status ? [{ id: 'status', value: [status] }] : [])
+  const [columnFilters, setColumnFilters] = useState<ColumnFiltersState>([
+    ...(status ? [{ id: 'status', value: [status] }] : []),
+    ...(room ? [{ id: 'roomId', value: [room] }] : []),
+  ])
 
   const columns = useMemo<ColumnDef<Peer>[]>(() => {
     const head = (key: string) => ({ column }: HeaderContext<Peer, unknown>) => (
@@ -230,10 +240,16 @@ function PeerTable({ peers, onAction }: { peers: Peer[]; onAction: (a: PeerActio
           ),
       },
       {
-        accessorKey: 'room',
+        accessorKey: 'roomId',
         meta: { label: t('peer.col.room') },
         header: head('peer.col.room'),
-        cell: ({ row }) => <span className='font-mono text-xs'>{row.original.room}</span>,
+        filterFn: 'arrIncludesSome',
+        sortingFn: (a, b) => roomLabel(t, roomOf(a.original)).localeCompare(roomLabel(t, roomOf(b.original))),
+        cell: ({ row }) => (
+          <span className='block max-w-48'>
+            <RoomName {...roomOf(row.original)} />
+          </span>
+        ),
       },
       {
         accessorKey: 'status',
@@ -287,7 +303,7 @@ function PeerTable({ peers, onAction }: { peers: Peer[]; onAction: (a: PeerActio
   }, [t, i18n.language, onAction])
 
   const [columnVisibility, setColumnVisibility] = useState<VisibilityState>(() =>
-    isMobile ? { room: false, online: false, firstSeen: false, lastSeen: false, mailboxPendingBytes: false } : ({} as VisibilityState)
+    isMobile ? { roomId: false, online: false, firstSeen: false, lastSeen: false, mailboxPendingBytes: false } : ({} as VisibilityState)
   )
 
   const table = useReactTable({
@@ -309,6 +325,13 @@ function PeerTable({ peers, onAction }: { peers: Peer[]; onAction: (a: PeerActio
     autoResetPageIndex: false,
   })
 
+  // One filter option per room, named as on the Rooms page.
+  const rooms = [...new Map(peers.map((p) => [p.roomId, p])).values()].map((p) => ({
+    value: p.roomId,
+    label: roomLabel(t, roomOf(p)),
+    icon: KIND_ICON[p.roomKind ?? 'unknown'],
+  }))
+
   return (
     <section aria-labelledby='all-heading' className='space-y-3'>
       <h2 id='all-heading' className='text-lg font-semibold'>
@@ -327,6 +350,7 @@ function PeerTable({ peers, onAction }: { peers: Peer[]; onAction: (a: PeerActio
               { value: 'revoked', label: t('peer.status.revoked'), icon: Ban },
             ],
           },
+          ...(rooms.length > 1 ? [{ columnId: 'roomId', title: t('peer.col.room'), options: rooms }] : []),
         ]}
       />
       <div className='overflow-hidden rounded-md border'>

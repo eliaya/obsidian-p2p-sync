@@ -16,6 +16,7 @@ import {
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { ConfirmDialog } from '@/components/confirm-dialog'
+import { RoomName } from '../rooms/parts'
 import { Fingerprint } from './parts'
 
 export type PeerAction = 'approve' | 'revoke' | 'reactivate' | 'delete' | 'label'
@@ -29,6 +30,7 @@ const refresh = () =>
   Promise.all([
     queryClient.invalidateQueries({ queryKey: ['peers'] }),
     queryClient.invalidateQueries({ queryKey: ['overview'] }),
+    queryClient.invalidateQueries({ queryKey: ['rooms'] }),
   ])
 
 export function usePeerMutation() {
@@ -80,7 +82,9 @@ export function PeerDialogs({ state, onClose }: { state: DialogState; onClose: (
                 <dt className='text-muted-foreground'>{t('peer.col.label')}</dt>
                 <dd>{peer.label || <span className='text-muted-foreground'>{t('peer.unnamed')}</span>}</dd>
                 <dt className='text-muted-foreground'>{t('peer.col.room')}</dt>
-                <dd className='font-mono'>{peer.room}</dd>
+                <dd className='min-w-0'>
+                  <RoomName kind={peer.roomKind} name={peer.roomName} room={peer.room} />
+                </dd>
                 <dt className='text-muted-foreground'>{t('peer.col.firstSeen')}</dt>
                 <dd>{formatDateTime(peer.firstSeen)}</dd>
               </dl>

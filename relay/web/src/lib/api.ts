@@ -65,8 +65,11 @@ export const queryClient = new QueryClient({
 
 export type PeerStatus = 'pending' | 'active' | 'revoked'
 
+export type RoomKind = 'vault' | 'share'
+
 export type Overview = {
   rooms: number
+  roomKinds: Record<RoomKind, number>
   peers: { active: number; pending: number; revoked: number; online: number }
   mailbox: { bundles: number; bytes: number }
 }
@@ -75,12 +78,28 @@ export type Peer = {
   id: string
   peerId: string
   room: string
+  roomId: string
+  /** What the room's devices reported; null until one with a newer plugin connects. */
+  roomKind: RoomKind | null
+  roomName: string | null
   label: string | null
   status: PeerStatus
   online: boolean
   firstSeen: number
   lastSeen: number
   mailboxPendingBytes: number
+}
+
+export type Room = {
+  id: string
+  room: string
+  kind: RoomKind | null
+  name: string | null
+  namedBy: 'device' | 'admin' | null
+  peers: { active: number; pending: number; revoked: number; online: number }
+  firstSeen: number
+  lastSeen: number
+  mailbox: { bundles: number; bytes: number }
 }
 
 export type Settings = {
@@ -119,6 +138,12 @@ export const overviewQuery = {
 export const peersQuery = {
   queryKey: ['peers'],
   queryFn: () => api<{ peers: Peer[] }>('/api/admin/peers').then((r) => r.peers),
+  refetchInterval: 15_000,
+}
+
+export const roomsQuery = {
+  queryKey: ['rooms'],
+  queryFn: () => api<{ rooms: Room[] }>('/api/admin/rooms').then((r) => r.rooms),
   refetchInterval: 15_000,
 }
 

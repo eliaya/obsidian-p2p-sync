@@ -2,7 +2,7 @@ import { handleAdmin, handleI18n, handleTurn } from './admin';
 import { verifyPeer } from './auth';
 import { cleanup } from './cron';
 import { handleMailbox } from './mailbox';
-import { getSettings, listActivePeers, peerHash, registerPeer, roomHash } from './db';
+import { getSettings, listActivePeers, peerHash, registerPeer, reportRoom, roomHash } from './db';
 
 export { Room } from './room';
 
@@ -29,6 +29,8 @@ export default {
 		if (!peerId) return err('unauthorized', 401);
 		const status = await registerPeer(env, roomId, peerId);
 		if (status === 'too_many_pending') return err(status, 429);
+		// Pending devices report too, so the admin sees which vault or share a new device wants to join.
+		if (kind === 'room' && status !== 'revoked') await reportRoom(env, await roomHash(env, roomId), url.searchParams.get('kind'), url.searchParams.get('name'));
 		if (status !== 'active') return err(status, 403);
 
 		if (kind === 'turn') return handleTurn(env, roomId, peerId);

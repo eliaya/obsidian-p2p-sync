@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'vitest';
 import { decrypt, deriveKeys, encrypt, fromBase64Url, generateIdentity, generateVaultKey, sha256Hex } from './crypto';
 import { Mailbox, SEGMENT_BYTES } from './mailbox';
-import { type Http, type LinkState, RelayClient, RelayError, unpack } from './peer';
+import { type Http, type LinkState, RelayClient, RelayError, unpack, type WebSocketCtor } from './peer';
 import { dec, MemStore, node, put, sync } from './sync.testkit';
 
 const ROOM = '0123456789abcdef0123456789abcdef';
@@ -326,4 +326,23 @@ describe('RelayClient errors', () => {
 		next = { status: 500, json: null };
 		await expect(c.listBundles()).rejects.toMatchObject({ code: 'http' });
 	});
+});
+
+test("RelayClient tells only the room's own requests what the room is", async () => {
+	const id = await generateIdentity();
+	const urls: URL[] = [];
+	const http: Http = async (req) => (urls.push(new URL(req.url)), { status: 200, json: { peers: [], bundles: [] }, arrayBuffer: new ArrayBuffer(0) });
+	const sockets: string[] = [];
+	const WebSocket = function (this: unknown, url: string) {
+		sockets.push(url);
+	} as unknown as WebSocketCtor;
+	const c = new RelayClient({ baseUrl: 'https://r', roomId: ROOM, publicKey: id.publicKey, privateKey: id.keyPair.privateKey, http, WebSocket, room: { kind: 'share', name: 'Team notes' } });
+	await c.peers();
+	await c.listBundles();
+	await c.openRoom();
+	const [room, mailbox] = urls as [URL, URL];
+	expect([...room.searchParams.keys()]).toEqual(['peer', 'ts', 'sig', 'kind', 'name']);
+	expect(room.searchParams.get('name')).toBe('Team notes');
+	expect(mailbox.searchParams.has('kind')).toBe(false); // the mailbox never hears the name
+	expect(new URL(sockets[0]!).searchParams.get('kind')).toBe('share');
 });

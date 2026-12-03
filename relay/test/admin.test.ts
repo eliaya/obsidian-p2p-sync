@@ -77,7 +77,7 @@ beforeAll(async () => {
 });
 beforeEach(async () => {
 	certs();
-	await env.DB.batch(['peers', 'settings', 'audit_log', 'translations', 'mailbox', 'mailbox_ack'].map((t) => env.DB.prepare(`DELETE FROM ${t}`)));
+	await env.DB.batch(['peers', 'rooms', 'settings', 'audit_log', 'translations', 'mailbox', 'mailbox_ack'].map((t) => env.DB.prepare(`DELETE FROM ${t}`)));
 });
 afterEach(() => vi.restoreAllMocks());
 
@@ -259,7 +259,7 @@ describe('peers', () => {
 		await env.DB.prepare("UPDATE peers SET status = 'active' WHERE peer_hash = ?").bind(await hashOf(a)).run();
 		await env.DB.prepare("INSERT INTO mailbox VALUES ('m', 'r', 's', 42, 1)").run();
 		const res = await admin(await session(), '/overview');
-		expect(await res.json()).toEqual({ rooms: 1, peers: { active: 1, pending: 1, revoked: 0, online: 0 }, mailbox: { bundles: 1, bytes: 42 } });
+		expect(await res.json()).toEqual({ rooms: 1, roomKinds: { vault: 0, share: 0 }, peers: { active: 1, pending: 1, revoked: 0, online: 0 }, mailbox: { bundles: 1, bytes: 42 } });
 	});
 
 	test('label and turn_api_token are not stored in plaintext', async () => {
@@ -272,6 +272,62 @@ describe('peers', () => {
 		expect(dump).not.toContain('My Secret Phone');
 		expect(dump).not.toContain('super-secret-token');
 		expect(dump).not.toContain(a.peerId);
+	});
+});
+
+describe('rooms', () => {
+	// The room socket, with what the plugin reports about the room.
+	const report = async (p: P, q: string) => (await call(`${await p.query(`/room/${ROOM}`)}&${q}`, { headers: { Upgrade: 'websocket' } })).status;
+	const rooms = async (jwt: string) => ((await (await admin(jwt, '/rooms')).json()) as { rooms: any[] }).rooms;
+
+	test('a pending device reports a share and its name; rooms and peers show it, encrypted at rest', async () => {
+		const a = await newPeer();
+		expect(await report(a, 'kind=share&name=Team%20notes')).toBe(403);
+		const jwt = await session();
+		const rh = await roomHash(env, ROOM);
+		expect(await rooms(jwt)).toEqual([
+			expect.objectContaining({ id: rh, room: rh.slice(0, 8), kind: 'share', name: 'Team notes', namedBy: 'device', peers: { active: 0, pending: 1, revoked: 0, online: 0 }, mailbox: { bundles: 0, bytes: 0 } }),
+		]);
+		const { peers } = (await (await admin(jwt, '/peers')).json()) as { peers: any[] };
+		expect(peers[0]).toMatchObject({ roomId: rh, roomKind: 'share', roomName: 'Team notes' });
+		expect(JSON.stringify((await env.DB.prepare('SELECT * FROM rooms').all()).results)).not.toContain('Team notes');
+		expect(await (await admin(jwt, '/overview')).json()).toMatchObject({ rooms: 1, roomKinds: { vault: 0, share: 1 } });
+	});
+
+	test('a vault reports no name; an unknown kind and other paths report nothing', async () => {
+		const a = await newPeer();
+		await report(a, 'kind=bogus&name=x');
+		await call(`${await a.query(`/mailbox/${ROOM}`)}&kind=share&name=x`);
+		expect(await count('rooms')).toBe(0);
+		await report(a, 'kind=vault&name=ignored');
+		expect(await rooms(await session())).toEqual([expect.objectContaining({ kind: 'vault', name: null, namedBy: null })]);
+	});
+
+	test('an admin name outlives device reports; an empty name hands naming back', async () => {
+		const a = await newPeer();
+		await report(a, 'kind=share&name=Team');
+		const jwt = await session();
+		const id = await roomHash(env, ROOM);
+		expect((await admin(jwt, `/rooms/${id}`, 'PATCH', { name: '  Design team  ' })).status).toBe(204);
+		await report(a, 'kind=share&name=Team');
+		expect((await rooms(jwt))[0]).toMatchObject({ name: 'Design team', namedBy: 'admin' });
+		expect((await admin(jwt, `/rooms/${id}`, 'PATCH', { name: '' })).status).toBe(204);
+		expect((await rooms(jwt))[0]).toMatchObject({ kind: 'share', name: null, namedBy: null });
+		await report(a, 'kind=share&name=Team');
+		expect((await rooms(jwt))[0]).toMatchObject({ name: 'Team', namedBy: 'device' });
+		const { entries } = (await (await admin(jwt, '/audit?event=room_rename')).json()) as { entries: any[] };
+		expect(entries).toHaveLength(2);
+	});
+
+	test('bad PATCH -> 400, unknown room -> 404; deleting the last device drops the name', async () => {
+		const a = await newPeer();
+		await report(a, 'kind=share&name=Team');
+		const jwt = await session();
+		const id = await roomHash(env, ROOM);
+		for (const bad of [{}, { name: 5 }, { name: 'x'.repeat(65) }]) expect((await admin(jwt, `/rooms/${id}`, 'PATCH', bad)).status).toBe(400);
+		expect((await admin(jwt, `/rooms/${'0'.repeat(64)}`, 'PATCH', { name: 'x' })).status).toBe(404);
+		expect((await admin(jwt, `/peers/${await hashOf(a)}`, 'DELETE')).status).toBe(204);
+		expect(await count('rooms')).toBe(0);
 	});
 });
 

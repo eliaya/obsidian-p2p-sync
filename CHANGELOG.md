@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.3.1 — 2026-12-04
+
+### Added
+- A "Rooms" page in the relay dashboard lists the vault and every share by name, with its devices, mailbox and last activity. The admin can rename a room; an empty name hands naming back to the devices.
+- Pending devices show which vault or share they want to join, and the Devices page can be filtered by room.
+
+### Changed
+- When joining a room, the plugin tells the relay whether it is the vault or a share, and the share's name. The relay stores the name encrypted with its own key and shows it in the dashboard. The mailbox never receives it.
+
+### Upgrade
+- Deploy the relay to apply the new `rooms` migration. Older plugins still connect; their rooms show as unnamed.
+- Older relays ignore the new parameters.
+
 ## 0.3.0 — 2026-12-02
 
 ### Added

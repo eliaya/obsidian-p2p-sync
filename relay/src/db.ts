@@ -113,6 +113,31 @@ export async function registerPeer(env: Env, roomId: string, peerId: string): Pr
 	return status;
 }
 
+// ---- rooms: what the devices say a room is, for the dashboard only ----
+
+export type RoomKind = 'vault' | 'share';
+
+// Up to 64 characters, control characters dropped; empty means no name.
+export const cleanName = (s: unknown) => (typeof s === 'string' ? s.replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 64) : '') || null;
+
+// Records a device's report ('vault', or 'share' and the share's name). Writes only when something changed,
+// and never replaces a name the admin gave. Unverified by design: any key holder can report anything.
+export async function reportRoom(env: Env, roomHash: string, kind: string | null, name: string | null) {
+	if (kind !== 'vault' && kind !== 'share') return;
+	const n = kind === 'share' ? cleanName(name) : null;
+	const row = await env.DB.prepare('SELECT kind, name_enc, named_by FROM rooms WHERE room_hash = ?')
+		.bind(roomHash)
+		.first<{ kind: RoomKind | null; name_enc: string | null; named_by: string | null }>();
+	const admin = row?.named_by === 'admin';
+	if (row && row.kind === kind && (admin || (row.name_enc ? await decrypt(env, row.name_enc) : null) === n)) return;
+	if (admin) return void (await env.DB.prepare('UPDATE rooms SET kind = ? WHERE room_hash = ?').bind(kind, roomHash).run());
+	await env.DB.prepare(
+		'INSERT INTO rooms (room_hash, kind, name_enc, named_by) VALUES (?, ?, ?, ?) ON CONFLICT(room_hash) DO UPDATE SET kind = excluded.kind, name_enc = excluded.name_enc, named_by = excluded.named_by',
+	)
+		.bind(roomHash, kind, n === null ? null : await encrypt(env, n), n === null ? null : 'device')
+		.run();
+}
+
 export async function setOnline(env: Env, peerHash: string, online: boolean) {
 	await env.DB.prepare('UPDATE peers SET online = ?, last_seen = ? WHERE peer_hash = ?').bind(online ? 1 : 0, Date.now(), peerHash).run();
 }

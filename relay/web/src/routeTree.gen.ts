@@ -14,6 +14,7 @@ import { Route as AuthenticatedIndexRouteImport } from './routes/_authenticated/
 import { Route as AuthenticatedAuditRouteImport } from './routes/_authenticated/audit'
 import { Route as AuthenticatedLanguageRouteImport } from './routes/_authenticated/language'
 import { Route as AuthenticatedPeersRouteImport } from './routes/_authenticated/peers'
+import { Route as AuthenticatedRoomsRouteImport } from './routes/_authenticated/rooms'
 import { Route as AuthenticatedSettingsRouteImport } from './routes/_authenticated/settings'
 
 const AuthenticatedRouteRoute = AuthenticatedRouteRouteImport.update({
@@ -50,6 +51,11 @@ const AuthenticatedPeersRoute = AuthenticatedPeersRouteImport.update({
   path: '/peers',
   getParentRoute: () => AuthenticatedRouteRoute,
 } as any)
+const AuthenticatedRoomsRoute = AuthenticatedRoomsRouteImport.update({
+  id: '/rooms',
+  path: '/rooms',
+  getParentRoute: () => AuthenticatedRouteRoute,
+} as any)
 const AuthenticatedSettingsRoute = AuthenticatedSettingsRouteImport.update({
   id: '/settings',
   path: '/settings',
@@ -63,6 +69,7 @@ export interface FileRoutesByFullPath {
   '/audit': typeof AuthenticatedAuditRoute
   '/language': typeof AuthenticatedLanguageRoute
   '/peers': typeof AuthenticatedPeersRoute
+  '/rooms': typeof AuthenticatedRoomsRoute
   '/settings': typeof AuthenticatedSettingsRoute
 }
 export interface FileRoutesByTo {
@@ -71,6 +78,7 @@ export interface FileRoutesByTo {
   '/audit': typeof AuthenticatedAuditRoute
   '/language': typeof AuthenticatedLanguageRoute
   '/peers': typeof AuthenticatedPeersRoute
+  '/rooms': typeof AuthenticatedRoomsRoute
   '/settings': typeof AuthenticatedSettingsRoute
   '/': typeof AuthenticatedIndexRoute
 }
@@ -82,16 +90,31 @@ export interface FileRoutesById {
   '/_authenticated/audit': typeof AuthenticatedAuditRoute
   '/_authenticated/language': typeof AuthenticatedLanguageRoute
   '/_authenticated/peers': typeof AuthenticatedPeersRoute
+  '/_authenticated/rooms': typeof AuthenticatedRoomsRoute
   '/_authenticated/settings': typeof AuthenticatedSettingsRoute
   '/_authenticated/': typeof AuthenticatedIndexRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
   fullPaths:
-    '/' | '/sign-in' | '/404' | '/audit' | '/language' | '/peers' | '/settings'
+    | '/'
+    | '/sign-in'
+    | '/404'
+    | '/audit'
+    | '/language'
+    | '/peers'
+    | '/rooms'
+    | '/settings'
   fileRoutesByTo: FileRoutesByTo
   to:
-    '/sign-in' | '/404' | '/audit' | '/language' | '/peers' | '/settings' | '/'
+    | '/sign-in'
+    | '/404'
+    | '/audit'
+    | '/language'
+    | '/peers'
+    | '/rooms'
+    | '/settings'
+    | '/'
   id:
     | '__root__'
     | '/_authenticated'
@@ -100,6 +123,7 @@ export interface FileRouteTypes {
     | '/_authenticated/audit'
     | '/_authenticated/language'
     | '/_authenticated/peers'
+    | '/_authenticated/rooms'
     | '/_authenticated/settings'
     | '/_authenticated/'
   fileRoutesById: FileRoutesById
@@ -161,6 +185,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedPeersRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
+    '/_authenticated/rooms': {
+      id: '/_authenticated/rooms'
+      path: '/rooms'
+      fullPath: '/rooms'
+      preLoaderRoute: typeof AuthenticatedRoomsRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
     '/_authenticated/settings': {
       id: '/_authenticated/settings'
       path: '/settings'
@@ -175,6 +206,7 @@ interface AuthenticatedRouteRouteChildren {
   AuthenticatedAuditRoute: typeof AuthenticatedAuditRoute
   AuthenticatedLanguageRoute: typeof AuthenticatedLanguageRoute
   AuthenticatedPeersRoute: typeof AuthenticatedPeersRoute
+  AuthenticatedRoomsRoute: typeof AuthenticatedRoomsRoute
   AuthenticatedSettingsRoute: typeof AuthenticatedSettingsRoute
   AuthenticatedIndexRoute: typeof AuthenticatedIndexRoute
 }
@@ -183,6 +215,7 @@ const AuthenticatedRouteRouteChildren: AuthenticatedRouteRouteChildren = {
   AuthenticatedAuditRoute: AuthenticatedAuditRoute,
   AuthenticatedLanguageRoute: AuthenticatedLanguageRoute,
   AuthenticatedPeersRoute: AuthenticatedPeersRoute,
+  AuthenticatedRoomsRoute: AuthenticatedRoomsRoute,
   AuthenticatedSettingsRoute: AuthenticatedSettingsRoute,
   AuthenticatedIndexRoute: AuthenticatedIndexRoute,
 }

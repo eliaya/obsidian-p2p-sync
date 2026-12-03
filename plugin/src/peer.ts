@@ -184,6 +184,8 @@ export interface RelayOptions {
 	http: Http;
 	WebSocket: WebSocketCtor;
 	now?: () => number;
+	/** Told to the relay when joining the room, for its dashboard only: a share's name never leaves with anything else. */
+	room?: { kind: 'vault' } | { kind: 'share'; name: string };
 }
 
 export class RelayClient {
@@ -194,6 +196,8 @@ export class RelayClient {
 		const sig = await signRequest(this.o.privateKey, method, pathname, ts);
 		const base = ws ? this.o.baseUrl.replace(/^http/, 'ws') : this.o.baseUrl;
 		const q = new URLSearchParams({ peer: this.o.publicKey, ts: String(ts), sig });
+		// Outside the signature, so older relays still accept the request; they ignore it.
+		if (this.o.room && pathname.startsWith('/room/')) for (const [k, v] of Object.entries(this.o.room)) q.set(k, v);
 		return `${base.replace(/\/$/, '')}${pathname}?${q}`;
 	}
 

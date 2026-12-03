@@ -1,5 +1,5 @@
 import { accessConfig, verifyAccess } from './auth';
-import { audit, decrypt, deleteSetting, encrypt, getSettings, peerHash, roomHash, setSetting, validSettings } from './db';
+import { audit, cleanName, decrypt, deleteSetting, encrypt, getSettings, peerHash, roomHash, setSetting, validSettings } from './db';
 
 const err = (error: string, status: number) => Response.json({ error }, { status });
 const noContent = () => new Response(null, { status: 204 });
@@ -47,28 +47,34 @@ export async function handleAdmin(req: Request, env: Env): Promise<Response> {
 	if (mutating && !json) return err('unsupported_media_type', 415);
 
 	if (path === '/overview' && req.method === 'GET') {
-		const [p, m] = await env.DB.batch<Record<string, number>>([
+		const [p, m, k] = await env.DB.batch<Record<string, number>>([
 			env.DB.prepare(
 				"SELECT COUNT(DISTINCT room_hash) AS rooms, COUNT(CASE WHEN status = 'active' THEN 1 END) AS active, COUNT(CASE WHEN status = 'pending' THEN 1 END) AS pending, COUNT(CASE WHEN status = 'revoked' THEN 1 END) AS revoked, COALESCE(SUM(online), 0) AS online FROM peers",
 			),
 			env.DB.prepare('SELECT COUNT(*) AS bundles, COALESCE(SUM(size), 0) AS bytes FROM mailbox'),
+			env.DB.prepare(
+				"SELECT COUNT(CASE WHEN kind = 'vault' THEN 1 END) AS vault, COUNT(CASE WHEN kind = 'share' THEN 1 END) AS share FROM rooms WHERE room_hash IN (SELECT room_hash FROM peers)",
+			),
 		]);
 		const { rooms, ...peers } = p.results[0];
-		return Response.json({ rooms, peers, mailbox: m.results[0] });
+		return Response.json({ rooms, roomKinds: k.results[0], peers, mailbox: m.results[0] });
 	}
 
 	if (path === '/peers' && req.method === 'GET') {
 		const { results } = await env.DB.prepare(
-			`SELECT p.peer_hash, p.room_hash, p.peer_id_enc, p.label_enc, p.status, p.online, p.first_seen, p.last_seen,
+			`SELECT p.peer_hash, p.room_hash, p.peer_id_enc, p.label_enc, p.status, p.online, p.first_seen, p.last_seen, r.kind, r.name_enc,
 				(SELECT COALESCE(SUM(m.size), 0) FROM mailbox m WHERE m.room_hash = p.room_hash AND m.sender_hash != p.peer_hash
 					AND NOT EXISTS (SELECT 1 FROM mailbox_ack a WHERE a.bundle_id = m.id AND a.peer_hash = p.peer_hash)) AS pending_bytes
-			FROM peers p ORDER BY p.first_seen`,
-		).all<{ peer_hash: string; room_hash: string; peer_id_enc: string; label_enc: string | null; status: string; online: number; first_seen: number; last_seen: number; pending_bytes: number }>();
+			FROM peers p LEFT JOIN rooms r ON r.room_hash = p.room_hash ORDER BY p.first_seen`,
+		).all<{ peer_hash: string; room_hash: string; peer_id_enc: string; label_enc: string | null; status: string; online: number; first_seen: number; last_seen: number; kind: string | null; name_enc: string | null; pending_bytes: number }>();
 		const peers = await Promise.all(
 			results.map(async (r) => ({
 				id: r.peer_hash,
 				peerId: await decrypt(env, r.peer_id_enc),
 				room: r.room_hash.slice(0, 8),
+				roomId: r.room_hash,
+				roomKind: r.kind,
+				roomName: r.name_enc === null ? null : await decrypt(env, r.name_enc),
 				label: r.label_enc === null ? null : await decrypt(env, r.label_enc),
 				status: r.status,
 				online: r.online === 1,
@@ -87,7 +93,12 @@ export async function handleAdmin(req: Request, env: Env): Promise<Response> {
 		if (!row) return err('not_found', 404);
 		const room = env.ROOM.get(env.ROOM.idFromName(row.room_hash));
 		if (req.method === 'DELETE') {
-			await env.DB.batch([env.DB.prepare('DELETE FROM mailbox_ack WHERE peer_hash = ?').bind(id), env.DB.prepare('DELETE FROM peers WHERE peer_hash = ?').bind(id)]);
+			await env.DB.batch([
+				env.DB.prepare('DELETE FROM mailbox_ack WHERE peer_hash = ?').bind(id),
+				env.DB.prepare('DELETE FROM peers WHERE peer_hash = ?').bind(id),
+				// The room's name goes with its last device.
+				env.DB.prepare('DELETE FROM rooms WHERE room_hash = ? AND NOT EXISTS (SELECT 1 FROM peers WHERE room_hash = ?)').bind(row.room_hash, row.room_hash),
+			]);
 			await room.kick(id);
 			await audit(env, 'peer_delete', row.room_hash, id);
 			return noContent();
@@ -100,6 +111,49 @@ export async function handleAdmin(req: Request, env: Env): Promise<Response> {
 		if (label !== undefined) await env.DB.prepare('UPDATE peers SET label_enc = ? WHERE peer_hash = ?').bind(await encrypt(env, label as string), id).run();
 		if (status === 'revoked') await room.kick(id);
 		if (status !== undefined) await audit(env, status === 'active' ? 'peer_approve' : 'peer_revoke', row.room_hash, id);
+		return noContent();
+	}
+
+	if (path === '/rooms' && req.method === 'GET') {
+		const { results } = await env.DB.prepare(
+			`SELECT p.room_hash, r.kind, r.name_enc, r.named_by,
+				COUNT(CASE WHEN p.status = 'active' THEN 1 END) AS active, COUNT(CASE WHEN p.status = 'pending' THEN 1 END) AS pending,
+				COUNT(CASE WHEN p.status = 'revoked' THEN 1 END) AS revoked, COALESCE(SUM(p.online), 0) AS online,
+				MIN(p.first_seen) AS first_seen, MAX(p.last_seen) AS last_seen,
+				(SELECT COUNT(*) FROM mailbox m WHERE m.room_hash = p.room_hash) AS bundles,
+				(SELECT COALESCE(SUM(m.size), 0) FROM mailbox m WHERE m.room_hash = p.room_hash) AS bytes
+			FROM peers p LEFT JOIN rooms r ON r.room_hash = p.room_hash GROUP BY p.room_hash ORDER BY first_seen`,
+		).all<{ room_hash: string; kind: string | null; name_enc: string | null; named_by: string | null; active: number; pending: number; revoked: number; online: number; first_seen: number; last_seen: number; bundles: number; bytes: number }>();
+		const rooms = await Promise.all(
+			results.map(async (r) => ({
+				id: r.room_hash,
+				room: r.room_hash.slice(0, 8),
+				kind: r.kind,
+				name: r.name_enc === null ? null : await decrypt(env, r.name_enc),
+				namedBy: r.named_by,
+				peers: { active: r.active, pending: r.pending, revoked: r.revoked, online: r.online },
+				firstSeen: r.first_seen,
+				lastSeen: r.last_seen,
+				mailbox: { bundles: r.bundles, bytes: r.bytes },
+			})),
+		);
+		return Response.json({ rooms });
+	}
+
+	// PATCH /rooms/:id { name }: the admin's name wins over what devices report; '' hands naming back to the devices.
+	const rm = path.match(/^\/rooms\/([0-9a-f]{64})$/);
+	if (rm && req.method === 'PATCH') {
+		const id = rm[1];
+		const b = await body(req);
+		if (!b || typeof b.name !== 'string' || b.name.length > 64) return err('bad_request', 400);
+		if (!(await env.DB.prepare('SELECT 1 FROM peers WHERE room_hash = ? LIMIT 1').bind(id).first())) return err('not_found', 404);
+		const name = cleanName(b.name);
+		await env.DB.prepare(
+			'INSERT INTO rooms (room_hash, name_enc, named_by) VALUES (?, ?, ?) ON CONFLICT(room_hash) DO UPDATE SET name_enc = excluded.name_enc, named_by = excluded.named_by',
+		)
+			.bind(id, name === null ? null : await encrypt(env, name), name === null ? null : 'admin')
+			.run();
+		await audit(env, 'room_rename', id, null);
 		return noContent();
 	}
 

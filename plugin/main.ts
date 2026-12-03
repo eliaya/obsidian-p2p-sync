@@ -64,7 +64,7 @@ export interface SessionEnv {
 	/** Set while this device has joined an existing vault and holds no other device's revisions yet; called once it does. */
 	onJoined?: () => void;
 	/** A share's room instead of the vault's own: its relay and key, with paths relative to its folder. */
-	share?: Pick<Share, 'relayUrl' | 'key' | 'folder'>;
+	share?: Pick<Share, 'name' | 'relayUrl' | 'key' | 'folder'>;
 	/** Paths this room leaves alone; see VaultScanner. */
 	skip?: (path: string) => boolean;
 }
@@ -171,7 +171,8 @@ export class Session extends Component {
 		await this.scan();
 		if (this.closed) return;
 
-		const relay = new RelayClient({ baseUrl, roomId, publicKey: id.publicKey, privateKey: id.privateKey, http: env.http, WebSocket: env.WebSocket });
+		const room = env.share ? { kind: 'share' as const, name: env.share.name } : { kind: 'vault' as const };
+		const relay = new RelayClient({ baseUrl, roomId, publicKey: id.publicKey, privateKey: id.privateKey, http: env.http, WebSocket: env.WebSocket, room });
 		this.relay = relay;
 		if (env.RTCPeerConnection)
 			this.peers = new PeerManager({

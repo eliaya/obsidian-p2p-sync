@@ -74,7 +74,12 @@ export function Overview() {
               highlight={q.data.peers.pending > 0}
             />
             <Stat icon={Ban} label={t('overview.revoked')} value={formatNumber(q.data.peers.revoked)} />
-            <Stat icon={DoorOpen} label={t('overview.rooms')} value={formatNumber(q.data.rooms)} hint={t('overview.roomsHint')} />
+            <Stat
+              icon={DoorOpen}
+              label={t('overview.rooms')}
+              value={formatNumber(q.data.rooms)}
+              hint={t('overview.roomsHint', { vault: formatNumber(q.data.roomKinds.vault), share: formatNumber(q.data.roomKinds.share) })}
+            />
             <Stat
               icon={Inbox}
               label={t('overview.mailbox')}

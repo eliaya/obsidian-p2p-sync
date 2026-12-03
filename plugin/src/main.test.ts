@@ -317,7 +317,7 @@ test('a share syncs only its folder, relative to it; the vault room leaves that 
 	const { e, vault } = env(200);
 	vault.files.set('Team/n.md', enc('n'));
 	vault.files.set('Team/.obsidian/x.json', enc('x'));
-	const share = { relayUrl: 'http://localhost:8787', key: generateVaultKey(), folder: 'Team' };
+	const share = { name: 'Team', relayUrl: 'http://localhost:8787', key: generateVaultKey(), folder: 'Team' };
 	const own = new Session({ ...e, skip: (p) => p.startsWith('Team/') });
 	const team = new Session({ ...e, status: new StatusStore(), share, skip: shareSkip });
 	own.load();
@@ -346,7 +346,7 @@ test('a share syncs only its folder, relative to it; the vault room leaves that 
 
 test('a share joined into a missing folder creates it; one that lost its folder stops without deleting', async () => {
 	const { e, vault } = env(200);
-	const share = { relayUrl: 'http://localhost:8787', key: generateVaultKey(), folder: 'Shared/Team' };
+	const share = { name: 'Team', relayUrl: 'http://localhost:8787', key: generateVaultKey(), folder: 'Shared/Team' };
 	const status = new StatusStore();
 	const a = new Session({ ...e, status, share, skip: shareSkip });
 	a.load();
