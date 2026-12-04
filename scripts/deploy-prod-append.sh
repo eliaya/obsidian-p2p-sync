@@ -22,8 +22,8 @@
 #   --dir      the directory holding wrangler.json/jsonc/toml. Default: the current directory if it has one,
 #              else the only one within two levels of the repository root.
 #   --env      a Wrangler environment (`env.<name>` in the config).
-#   --url      where step 6 checks, for a Worker on a custom domain or route (default: the workers.dev URL
-#              `wrangler deploy` prints).
+#   --url      where step 6 checks, for a Worker on a custom domain or route (default: DEPLOY_URL from the
+#              .env files below, else the workers.dev URL `wrangler deploy` prints).
 #   --health   the path step 6 requests (default /).
 #   --dry-run  steps 0 and 2 only: nothing is sent to Cloudflare.
 #
@@ -56,7 +56,6 @@ while [ $# -gt 0 ]; do
     *) die "unknown flag '$1' (see the header of $0)" ;;
   esac
 done
-[ -z "$URL" ] || [[ $URL == https://* ]] || die "--url needs an https:// URL"
 [[ $HEALTH_PATH == /* ]] || die "--health needs a path starting with /"
 
 has_config() { [ -f "$1/wrangler.json" ] || [ -f "$1/wrangler.jsonc" ] || [ -f "$1/wrangler.toml" ]; }
@@ -85,7 +84,7 @@ load_env() { # <file>
   while IFS= read -r line || [ -n "$line" ]; do
     k="${line%%=*}"; v="${line#*=}"
     k="${k//[[:space:]]/}"
-    [[ $line == *=* && $k =~ ^CLOUDFLARE_(API_TOKEN|ACCOUNT_ID)$ ]] && [ -z "${!k:-}" ] || continue
+    [[ $line == *=* && $k =~ ^(CLOUDFLARE_(API_TOKEN|ACCOUNT_ID)|DEPLOY_URL)$ ]] && [ -z "${!k:-}" ] || continue
     v="${v#"${v%%[![:space:]]*}"}"; v="${v%"${v##*[![:space:]]}"}"
     [[ $v =~ ^\"(.*)\"$ || $v =~ ^\'(.*)\'$ ]] && v="${BASH_REMATCH[1]}"
     export "$k=$v"
@@ -93,6 +92,8 @@ load_env() { # <file>
 }
 load_env "$WORKER_DIR/.env"
 load_env "$ROOT/scripts/.env"
+URL="${URL:-${DEPLOY_URL:-}}"
+[ -z "$URL" ] || [[ $URL == https://* ]] || die "--url / DEPLOY_URL needs an https:// URL"
 
 # --- 0) preconditions ---------------------------------------------------------
 for tool in node npm npx curl; do command -v "$tool" >/dev/null 2>&1 || die "$tool not found"; done

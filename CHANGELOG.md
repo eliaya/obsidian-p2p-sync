@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.3.2 — 2026-12-04
+- `scripts/deploy-prod-append.sh` health-checks `DEPLOY_URL` from the git-ignored `.env` when it is set, such as a custom domain, instead of the workers.dev URL. `--url` still wins.
+
 ## 0.3.1 — 2026-12-04
 
 ### Added
