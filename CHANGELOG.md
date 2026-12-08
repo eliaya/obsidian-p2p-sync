@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.5 — 2026-12-08
+
+### Changed
+- Timers use `window.setTimeout` and friends, so they keep working when the plugin runs in a popout window.
+- The English README is now `README.md`; the Japanese one moved to `README.ja.md`.
+- Release assets carry a GitHub build provenance attestation; check one with `gh attestation verify main.js --repo <owner>/<repo>`.
+
 ## 0.3.4 — 2026-12-08
 
 ### Fixed

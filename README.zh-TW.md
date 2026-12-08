@@ -1,6 +1,6 @@
 # Peer Vault Sync
 
-[日本語](README.md) | **繁體中文** | [简体中文](README.zh-CN.md) | [English](README.en.md)
+[English](README.md) | [日本語](README.ja.md) | **繁體中文** | [简体中文](README.zh-CN.md)
 
 在你自己的裝置之間同步整個 Obsidian Vault：筆記、附件，以及 `.obsidian` 資料夾（主題、外掛、設定）。裝置同時在線時透過 WebRTC 直接連線；否則透過你自行架設在 Cloudflare Workers 上的中繼伺服器，以端對端加密的「信箱」資料包交接。
 

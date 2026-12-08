@@ -137,7 +137,7 @@ export function conflictLines(t: T, conflicts: Conflict[], selfIds: ReadonlySet<
 /** Collects items for `delay` ms after the first one, then hands them over in one call. */
 export class Coalescer<I> {
 	private items: I[] = [];
-	private timer: ReturnType<typeof setTimeout> | null = null;
+	private timer: number | null = null;
 	constructor(
 		private delay: number,
 		private flush: (items: I[]) => void,
@@ -145,14 +145,14 @@ export class Coalescer<I> {
 
 	push(item: I): void {
 		this.items.push(item);
-		this.timer ??= setTimeout(() => {
+		this.timer ??= window.setTimeout(() => {
 			this.timer = null;
 			this.flush(this.items.splice(0));
 		}, this.delay);
 	}
 
 	cancel(): void {
-		if (this.timer) clearTimeout(this.timer);
+		if (this.timer) window.clearTimeout(this.timer);
 		this.timer = null;
 		this.items = [];
 	}
@@ -163,14 +163,14 @@ export class Coalescer<I> {
  * kept, so a rename followed by a modify of the new path still runs as a rename.
  */
 export class KeyedDebouncer {
-	private pending = new Map<string, { timer: ReturnType<typeof setTimeout>; fn: () => void }>();
+	private pending = new Map<string, { timer: number; fn: () => void }>();
 	constructor(private delay: number) {}
 
 	schedule(key: string, fn: () => void): void {
 		const old = this.pending.get(key);
-		if (old) clearTimeout(old.timer);
+		if (old) window.clearTimeout(old.timer);
 		const keep = old?.fn ?? fn;
-		const timer = setTimeout(() => {
+		const timer = window.setTimeout(() => {
 			this.pending.delete(key);
 			keep();
 		}, this.delay);
@@ -178,7 +178,7 @@ export class KeyedDebouncer {
 	}
 
 	cancel(): void {
-		for (const p of this.pending.values()) clearTimeout(p.timer);
+		for (const p of this.pending.values()) window.clearTimeout(p.timer);
 		this.pending.clear();
 	}
 }

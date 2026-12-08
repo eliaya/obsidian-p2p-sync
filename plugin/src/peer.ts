@@ -136,20 +136,20 @@ export class DataChannelPipe implements Channel {
 		return new Promise((resolve, reject) => {
 			let last = this.dc.bufferedAmount;
 			// Progress, not a deadline: a slow TURN relay may take long to drain, but it does drain.
-			const stall = setInterval(() => {
+			const stall = window.setInterval(() => {
 				if (this.dc.bufferedAmount < last) return void (last = this.dc.bufferedAmount);
 				console.warn('peer-vault-sync: data channel stalled, closing it');
 				gone();
 				this.dc.close();
 			}, STALL_MS);
 			const done = () => {
-				clearInterval(stall);
+				window.clearInterval(stall);
 				this.dc.removeEventListener('bufferedamountlow', done);
 				this.dc.removeEventListener('close', gone);
 				resolve();
 			};
 			const gone = () => {
-				clearInterval(stall);
+				window.clearInterval(stall);
 				this.dc.removeEventListener('bufferedamountlow', done);
 				this.dc.removeEventListener('close', gone);
 				reject(new Error('channel closed'));
@@ -379,7 +379,7 @@ export class PeerManager {
 	private ws: WebSocketLike | null = null;
 	private running = false;
 	private backoff = BACKOFF_MIN;
-	private timers = new Set<ReturnType<typeof setTimeout>>();
+	private timers = new Set<number>();
 	private signals: Promise<void> = Promise.resolve();
 	private starting = new Set<string>(); // initiations waiting for ICE servers
 	private ice: { servers: RTCIceServer[]; until: number } | null = null;
@@ -415,7 +415,7 @@ export class PeerManager {
 
 	stop(): void {
 		this.running = false;
-		for (const t of this.timers) clearTimeout(t);
+		for (const t of this.timers) window.clearTimeout(t);
 		this.timers.clear();
 		const ws = this.ws;
 		this.ws = null;
@@ -437,7 +437,7 @@ export class PeerManager {
 	}
 
 	private later(ms: number, fn: () => void) {
-		const t = setTimeout(() => {
+		const t = window.setTimeout(() => {
 			this.timers.delete(t);
 			if (this.running) fn();
 		}, ms);

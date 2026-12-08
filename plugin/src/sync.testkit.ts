@@ -96,7 +96,7 @@ export function pair(limit = Infinity) {
 
 export const enc = (s: string) => new TextEncoder().encode(s);
 export const dec = (d: Uint8Array | undefined | null) => (d ? new TextDecoder().decode(d) : undefined);
-export const tick = () => new Promise((r) => setTimeout(r, 0));
+export const tick = () => new Promise((r) => window.setTimeout(r, 0));
 
 export function node(id: string, store: Store = new MemStore()) {
 	const vault = new MemVault();

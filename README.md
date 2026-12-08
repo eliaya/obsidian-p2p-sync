@@ -1,136 +1,136 @@
 # Peer Vault Sync
 
-**日本語** | [繁體中文](README.zh-TW.md) | [简体中文](README.zh-CN.md) | [English](README.en.md)
+**English** | [日本語](README.ja.md) | [繁體中文](README.zh-TW.md) | [简体中文](README.zh-CN.md)
 
-自分のデバイス間で Obsidian の Vault 全体（ノート、添付ファイル、`.obsidian` 内のテーマ・プラグイン・設定）を同期します。デバイス同士が同時にオンラインなら WebRTC で直接通信し、そうでなければ Cloudflare Workers 上の自己ホスト型リレーに置いた、エンドツーエンド暗号化済みの「メールボックス」バンドルで受け渡します。
+Sync a whole Obsidian vault between your own devices: notes, attachments, and the `.obsidian` folder (themes, plugins, settings). Devices talk directly over WebRTC when they are online together; otherwise they hand off end-to-end encrypted "mailbox" bundles through a self-hosted relay on Cloudflare Workers.
 
-- `plugin/`: Obsidian プラグイン（`peer-vault-sync`）。
-- `relay/`: Worker（Durable Object、D1、R2）、管理ダッシュボード（`relay/web/`）、UI 文字列（`relay/locales/`）。
+- `plugin/`: the Obsidian plugin (`peer-vault-sync`).
+- `relay/`: the Worker (Durable Object, D1, R2), the admin dashboard (`relay/web/`) and the UI strings (`relay/locales/`).
 
-## 機能
+## Features
 
-- デスクトップとモバイルで、隠しフォルダーを含む Vault 全体を同期。
-- エンドツーエンド暗号化。リレーはノートの内容、ファイルパス、鍵を見られません。唯一の例外は共有の名前です（セキュリティモデルを参照）。
-- Markdown の同時編集は 3-way マージ。重なる編集やテキスト以外のファイルは最新版が優先され、もう一方は履歴に残ります。
-- ファイルごとの履歴（比較、復元、削除したファイルの復元）。
-- gitignore 形式の無視ルール（`.syncignore`）。
-- 共有フォルダー: 1 つのフォルダーまたは Vault 全体を他の人と同期。共有ごとに別の鍵を使います。
-- ダッシュボードでデバイスの承認・失効、設定変更、監査ログの閲覧、UI 言語の追加。
+- Syncs the whole vault, including hidden folders, on desktop and mobile.
+- End-to-end encryption. The relay never sees note content, file paths or keys; the one exception is a share's name, see the security model.
+- Concurrent edits to Markdown are three-way merged. Overlapping edits and non-text files take the newest version, and the other stays in history.
+- Per-file history (compare, restore, restore deleted files).
+- Ignore rules in gitignore format (`.syncignore`).
+- Shared folders: sync one folder, or the whole vault, with other people, each share under its own key.
+- A dashboard to approve and revoke devices, change settings, read the audit log and add UI languages.
 
-## プラグインのインストール
+## Install the plugin
 
-- **コミュニティプラグインから**: 設定 > コミュニティプラグイン > 閲覧 で「Peer Vault Sync」を検索。
-- **手動:** [最新リリース](https://github.com/eliaya/obsidian-p2p-sync/releases/latest)の `main.js`、`manifest.json`、`styles.css` を `<vault>/.obsidian/plugins/peer-vault-sync/` に置き、有効にします。
+- **From Community plugins**: Settings > Community plugins > Browse, search for "Peer Vault Sync".
+- **Manually:** put `main.js`, `manifest.json` and `styles.css` from the [latest release](https://github.com/eliaya/obsidian-p2p-sync/releases/latest) in `<vault>/.obsidian/plugins/peer-vault-sync/`, then enable it.
 
-Obsidian 1.8.7 以降が必要です。初回同期の前に Vault をバックアップしてください。
+Requires Obsidian 1.8.7 or newer. Back up your vault before the first sync.
 
-## リレーのデプロイ
+## Deploy the relay
 
-### オプション A: ワンクリック
+### Option A: one click
 
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/eliaya/obsidian-p2p-sync/tree/main/relay)
 
-1. シークレットを生成します（Node.js が必要）:
+1. Generate the secrets (needs Node.js):
    ```sh
    node -e "console.log('DB_ENC_KEY:',require('crypto').randomBytes(32).toString('base64'))"
    ```
-   `DB_ENC_KEY` はパスワードマネージャーに保存してください。紛失すると、暗号化されたデータベースのカラムは二度と読めません。
-2. ボタンをクリックし、Cloudflare にサインインして GitHub を連携します。
-3. `DB_ENC_KEY` を貼り付けてデプロイします。
-4. [ダッシュボードのサインイン](#ダッシュボードのサインインcloudflare-access)を設定します。
+   Save `DB_ENC_KEY` in a password manager. If it is lost, the encrypted database columns can never be read again.
+2. Click the button, sign in to Cloudflare and connect GitHub.
+3. Paste `DB_ENC_KEY` and deploy.
+4. Set up [dashboard sign-in](#dashboard-sign-in-cloudflare-access).
 
-以降、新しいリポジトリへのプッシュで自動再デプロイされます。ビルドログで D1 マイグレーションの権限エラーが出たら、Workers Builds の API トークンに「D1 Edit」を付与するか、`npx wrangler d1 migrations apply DB --remote` を一度実行して再試行してください。
+Later pushes to the new repository redeploy automatically. If the build log shows a D1 migration permission error, give the Workers Builds API token "D1 Edit", or run `npx wrangler d1 migrations apply DB --remote` once and retry.
 
-### オプション B: ローカルから
+### Option B: from your computer
 
-Node.js 22.12 以降とこのリポジトリのクローンが必要です。
+Needs Node.js 22.12 or newer and a clone of this repository.
 
-1. Cloudflare で API トークンを作成します（Workers Scripts、D1、Workers R2 Storage の Edit 権限）。
-2. `cp relay/.env.example relay/.env` で `CLOUDFLARE_API_TOKEN` と `CLOUDFLARE_ACCOUNT_ID` を設定します（git 管理外）。
-3. セットアップとデプロイ:
+1. Create a Cloudflare API token with Edit permission for Workers Scripts, D1 and Workers R2 Storage.
+2. Run `cp relay/.env.example relay/.env` and set `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` (git-ignored).
+3. Set up and deploy:
    ```sh
    cd relay
    npm install
-   npm run setup          # D1・R2・シークレットを作成。--dry-run で確認のみ
+   npm run setup          # creates D1, R2 and secrets; --dry-run only lists them
    npm run deploy:local   # build, typecheck, test, migrate, deploy, check /health
    ```
-   続けてダッシュボードのサインインを設定します（下記）。
+   Then set up dashboard sign-in (below).
 
-## ダッシュボードのサインイン（Cloudflare Access）
+## Dashboard sign-in (Cloudflare Access)
 
-ダッシュボード自体にはパスワードがありません。Cloudflare Access がメールでワンタイム PIN を送り、Worker はすべての管理 API 呼び出しで Access のトークンを検証します。デバイスには影響しません。
+The dashboard has no password of its own: Cloudflare Access emails you a one-time PIN, and the Worker checks the Access token on every admin call. Devices are not affected.
 
-1. Cloudflare ダッシュボードで Zero Trust を開き、組織を作成します（チーム名を決める）。Free プランで足りますが、オンボーディングでは支払い情報の入力が求められます。
-2. Zero Trust > Integrations > Identity providers > Add > **One-time PIN**。
-3. Zero Trust > Access controls > Applications > Add > **Self-hosted**。宛先は Worker のホスト名とパス `api/admin/*`（例: `peer-vault-relay.<account>.workers.dev/api/admin/*`）。ポリシーは **Allow**、Include の **Emails** に自分のアドレス。
-4. アプリケーションの **AUD tag**（Additional settings）をコピーし、Worker に 2 つのシークレットを設定します（Settings > Variables and Secrets で種類を Secret にしても可）:
+1. In the Cloudflare dashboard, open Zero Trust and create your organization (choose a team name). The Free plan is enough, but onboarding still asks for payment details.
+2. Zero Trust > Integrations > Identity providers > Add > **One-time PIN**.
+3. Zero Trust > Access controls > Applications > Add > **Self-hosted**. Destination: the Worker's hostname with the path `api/admin/*` (for example `peer-vault-relay.<account>.workers.dev/api/admin/*`). Policy: **Allow**, Include **Emails** = your address.
+4. Copy the application's **AUD tag** (Additional settings) and set two secrets on the Worker (or under Settings > Variables and Secrets, type Secret):
    ```sh
    cd relay
    npx wrangler secret put ACCESS_TEAM_DOMAIN   # <team>.cloudflareaccess.com
    npx wrangler secret put ACCESS_AUD           # AUD tag
    ```
-5. Worker の URL を開き、「Cloudflare Access でサインイン」を選びます。
+5. Open the Worker URL and select "Sign in with Cloudflare Access".
 
-- 保護するのは `/api/admin/*` だけです。Worker 自体の Access スイッチは**オンにしない**でください。全パスが対象になり、デバイスの WebSocket 接続が拒否されます。
-- Include ルールに `Login Methods: One-time PIN` を使わないでください。メールアドレスを持つ誰もが入れてしまいます。
-- 2 つのシークレットが揃うまで、管理 API はすべて拒否されます（`access_not_configured`）。アプリケーションに `workers.dev` のホスト名を指定できない場合は、Worker にカスタムドメインを追加してそちらを使います。
-- **admin token からの移行:** 手順 1〜4 が終わるまでダッシュボードは使えませんが、デバイスの同期は続きます。旧シークレット `ADMIN_TOKEN_HASH` は使われないため削除して構いません。
+- Protect only `/api/admin/*`. Do **not** turn on the Access switch on the Worker itself: it covers every path and blocks the devices' WebSocket connections.
+- Never use `Login Methods: One-time PIN` as an Include rule: it lets anyone with an email address in.
+- Until both secrets are set, every admin call is refused (`access_not_configured`). If the application does not accept the `workers.dev` hostname, add a Custom Domain to the Worker and use that.
+- **Upgrading from the admin token:** the dashboard stays locked until steps 1–4 are done; devices keep syncing. The old `ADMIN_TOKEN_HASH` secret is unused and can be deleted.
 
-## 初回の利用
+## First use
 
-1. ダッシュボードにサインインします。厳しいネットワーク向けに TURN 認証情報（Cloudflare Realtime）を Settings で追加できます（任意）。
-2. 最初のデバイスで、プラグイン設定にリレーの URL を入力し、"Create vault key" を選択します。
-3. ダッシュボードで `pending` のデバイスを `active` にします。
-4. 最初のデバイスで "Show setup code" を選び、もう一方のデバイスの "Join an existing vault" に貼り付け（またはリンク・QR コード）、ダッシュボードで承認します。
+1. Sign in to the dashboard. Under Settings you can add TURN credentials (Cloudflare Realtime) for strict networks (optional).
+2. On the first device, enter the relay URL in the plugin settings and select "Create vault key".
+3. In the dashboard, set the `pending` device to `active`.
+4. On the first device select "Show setup code", paste it under "Join an existing vault" on the other device (or use the link or QR code), then approve it in the dashboard.
 
-iPhone などの新しいデバイスは、空の Vault にコミュニティプラグインからこのプラグインを入れるだけで構いません。`.obsidian`（テーマ・プラグイン・設定）は初回同期で届くため、手作業でのコピーは不要です。新しいデバイスの初期設定より、既存の Vault の設定が優先されます。届いたプラグインを読み込むには、同期後に Obsidian を再起動してください。
+A new device such as an iPhone only needs an empty vault with this plugin installed from Community plugins: `.obsidian` (themes, plugins, settings) arrives with the first sync, so nothing has to be copied by hand. The vault's existing settings win over the new device's defaults. Restart Obsidian afterwards to load the plugins that arrived.
 
-コマンド: "Sync now"、"Show sync status"、"View file history"、"Restore a deleted file"。
+Commands: Sync now, Show sync status, View file history, Restore a deleted file.
 
-## 共有フォルダー
+## Shared folders
 
-自分のリレーを通じて、1 つのフォルダーまたは Vault 全体を他の人と共有します。共有ごとに鍵とルームが別なので、招待した相手があなたの Vault キーや設定フォルダー、共有の外のファイルを手にすることはありません。
+Share one folder, or the whole vault, with other people through your relay. Each share has its own key and room, so the people you invite never get your vault key, your settings folder or anything outside the share.
 
-1. 先に、関係するすべてのデバイスのプラグインをこのバージョン以降に更新してください。古いバージョンはプラグイン設定から共有の一覧を落とし、その欠落があなたの他のデバイスにも同期されます。
-2. プラグイン設定の "Shared folders"（共有フォルダー）にフォルダーのパス（例: `Projects/Team`。Vault 全体なら `/`）を入力し、"Share" を選択します。あなたの他のデバイスは自動で参加します。
-3. "Invite" を選び、招待を相手に送ります。相手はそれを "Join a shared folder" に貼り付け、自分の Vault のフォルダーを選びます。名前はあなたと同じでなくて構いません。
-4. ダッシュボードで新しいデバイスを、自分のものも含めてそれぞれ承認します。各デバイスは共有ごとに 1 回承認が必要で、共有ごとに別の指紋を持ちます。承認待ちの間、その共有の行に表示されます。ダッシュボードの Rooms ページには Vault と各共有が名前つきで並び、承認待ちのデバイスにはどれに参加しようとしているかが表示されます。
+1. Update the plugin on every device involved first. Older versions drop the list of shares from the plugin settings, and that loss then syncs to your other devices.
+2. In the plugin settings under "Shared folders", enter the folder path (for example `Projects/Team`, or `/` for the whole vault) and select "Share". Your other devices join the share by themselves.
+3. Select "Invite" and send the invite to the other person. They paste it under "Join a shared folder" and choose a folder in their own vault; its name does not have to match yours.
+4. Approve each new device in the dashboard, your own included. Every device is approved once per share, with a separate fingerprint for each share, shown in the share's row while it waits. The dashboard's Rooms page lists the vault and each share by name, and a waiting device shows which one it wants to join.
 
-- メンバー全員が共有内のすべてを読み取り、変更、削除できます。リビジョンには署名がないため、メンバー同士の信頼が前提です。削除や上書きされたファイルは履歴から復元できます。
-- 隠しフォルダー（`.obsidian` などドットで始まる名前）は共有では決して同期されません。共有の `.syncignore` は共有フォルダーの最上位に置きます。Vault 全体を共有すると、Vault キーは自分のデバイス間で設定フォルダーだけを同期します。
-- 誰かを外すには、ダッシュボードでその人のデバイスを失効させ、共有の鍵を交換し（鍵アイコン）、残るメンバー全員に新しい招待を送ります。メンバーは同じフォルダーに参加し直します。外された人がすでに持っているファイルは手元に残ります。
-- Obsidian 内で共有フォルダーの名前を変えると、あなたの全デバイスが追従します。Obsidian の外でフォルダーを移動・削除した場合、共有は "folder not found" で停止し、削除は送りません。フォルダーを元に戻すか、共有から抜けてください。
-- 共有はそれぞれ独立したルームです。全メンバーのデバイスが `max_peers_per_room`（デフォルト 8）と信箱の容量に数えられます。新しいデバイスの最初の追いつきには既存の全デバイスが応答するため、人数が多い場合はダッシュボードで両方を引き上げてください。
-- 2 人が同じ Markdown 以外のファイルを同時に変更すると、更新時刻が新しい方が優先されます。そのため、どれかのデバイスの時計のずれが結果を左右することがあります。
+- Every member can read, change and delete everything in the share. Revisions are not signed, so members must trust each other. A deleted or overwritten file can be restored from its history.
+- Hidden folders (names starting with a dot, such as `.obsidian`) never sync through a share. A share's `.syncignore` sits at the top of the shared folder. With the whole vault shared, your vault key syncs only the settings folder between your own devices.
+- To remove someone, revoke their devices in the dashboard, then replace the share's key (the key icon) and send the new invite to everyone who stays. They join it into the same folder. Files the removed person already has stay with them.
+- Renaming a shared folder in Obsidian is followed on all your devices. If the folder is moved or deleted outside Obsidian, the share stops with "folder not found" and sends no deletions: move the folder back, or leave the share.
+- Each share is its own room: every member's devices count towards `max_peers_per_room` (default 8) and the mailbox quota. Raise both in the dashboard for larger groups, because every existing device answers a new device's first catch-up.
+- When two members change the same non-Markdown file at once, the newer modification time wins, so a wrong clock on one device can decide.
 
-## セキュリティモデル
+## Security model
 
-- **暗号化されるもの:** ノートの内容、ファイルパス、WebRTC シグナリング。Vault キーはデバイスから出ません。
-- **リレーが見られるもの:** ルームのハッシュ、デバイスの公開鍵と IP、接続時刻、バンドルのサイズと時刻、各ルームが Vault か共有か、ダッシュボードで入力したラベルと設定。共有の名前も見えます。プラグインは接続時にそれをリレーへ伝え、既定では共有を作成したときのフォルダーパス（Vault 全体の共有では Vault の名前）です。リレーは自身の鍵で暗号化して保存し、ダッシュボードに表示します。知られたくない場合は、意味のない名前のフォルダーを共有してください。
-- **Vault キーがアクセスキーです。** セットアップコード・QR・リンクはパスワードと同様に扱ってください。デバイスを `revoked` にしてもキーは失効しないため、紛失時は新しい Vault キーで全デバイスを再ペアリングしてください。
-- メールボックスバンドルは、全デバイスが取得するか有効期限（デフォルト 30 日）まで R2 に保管されます。ダッシュボードは Cloudflare Access で保護され、リレーは管理者パスワードを保存しません。
+- **Encrypted:** note content, file paths and WebRTC signalling. The vault key never leaves your devices.
+- **Visible to the relay:** room hash, device public keys and IPs, connection times, bundle sizes and times, whether each room is a vault or a share, and the labels and settings you enter in the dashboard. A share's name is visible too: the plugin tells the relay when it connects, and by default it is the folder path the share was created from, or the vault's name for a whole-vault share. The relay stores it encrypted with its own key and shows it in the dashboard; to keep it private, share a folder with a meaningless name.
+- **The vault key is the access key.** Treat the setup code, QR code and link like a password. Revoking a device does not revoke the key, so if a device is lost, generate a new vault key and pair every device again.
+- Mailbox bundles stay in R2 until every device has fetched them or they expire (default 30 days). The dashboard is behind Cloudflare Access; the relay stores no admin password.
 
-## ネットワーク使用に関する開示
+## Network use disclosure
 
-プラグインは同期を設定した後、次の接続先にのみ通信します。
+After sync is configured, the plugin connects only to:
 
-1. 設定したリレー（お使いの Cloudflare Worker）: シグナリング、メールボックス、UI 言語、接続テスト。
-2. お使いのほかのデバイス: WebRTC による直接接続。
-3. Cloudflare STUN（`stun.cloudflare.com`）: 直接経路の探索。
-4. Cloudflare TURN: ダッシュボードで有効にした場合のみ。
+1. Your relay (your own Cloudflare Worker): signalling, mailbox, UI languages, connection test.
+2. Your other devices, directly over WebRTC.
+3. Cloudflare STUN (`stun.cloudflare.com`), to find a direct route.
+4. Cloudflare TURN, only if you enable it in the dashboard.
 
-テレメトリーやアナリティクスはありません。プラグインにアカウントや支払いは不要ですが、リレーにはご自身の Cloudflare アカウントが必要です。
+There is no telemetry or analytics. The plugin needs no account or payment; the relay needs your own Cloudflare account.
 
-## ローカル開発
+## Local development
 
-`relay/`、`relay/web/`、`plugin/` でそれぞれ `npm install`（Node.js 22.12 以降）。
+Run `npm install` in `relay/`, `relay/web/` and `plugin/` (Node.js 22.12 or newer).
 
 ```sh
 # relay
 cd relay
 printf 'DB_ENC_KEY=%s\n' "$(openssl rand -base64 32)" > .dev.vars
 npm run db:migrate:local
-npm run dev            # http://localhost:8787（ダッシュボードのサインインは Cloudflare Access が必要なため、デプロイ後のみ）
+npm run dev            # http://localhost:8787 (dashboard sign-in needs Cloudflare Access, so only when deployed)
 npm test && npm run typecheck
 
 # dashboard
@@ -142,13 +142,13 @@ npm run build          # produces main.js
 npm test && npm run e2e
 ```
 
-**リリース:** `manifest.json`、`versions.json`、`plugin/package.json` のバージョンを更新し、同じタグ（例: `0.2.1`、`v` なし）をプッシュすると GitHub Actions が公開します。
+**Release:** update the version in `manifest.json`, `versions.json` and `plugin/package.json`, then push a matching tag (for example `0.2.1`, no `v`). GitHub Actions publishes it.
 
-## 既知の制限
+## Known limitations
 
-- iOS ではバックグラウンド同期不可。`RTCPeerConnection` の対応は実機未確認で、非対応ならメールボックス経由のみになります。
-- 非対応: `.git` リポジトリ、ヘッドレスデバイス、文字単位のリアルタイム共同編集（共有フォルダーは保存時にファイル単位で同期）、読み取り専用メンバー、複数の管理者、Vault キーの自動ローテーション。
+- iOS cannot sync in the background. `RTCPeerConnection` support is not yet confirmed on a real device; without it, that device syncs through the mailbox only.
+- Not supported: a `.git` repository, headless devices, live co-editing (shared folders sync whole files when they are saved), read-only members, multiple admins, automatic vault key rotation.
 
-## ライセンス
+## License
 
-GPL-3.0-only（[LICENSE](LICENSE)）。ダッシュボードは [satnaing/shadcn-admin](https://github.com/satnaing/shadcn-admin)（MIT）がベースです。`relay/web/NOTICE.md` を参照。
+GPL-3.0-only ([LICENSE](LICENSE)). The dashboard is based on [satnaing/shadcn-admin](https://github.com/satnaing/shadcn-admin) (MIT); see `relay/web/NOTICE.md`.
