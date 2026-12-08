@@ -87,6 +87,9 @@ export type DataChannelLike = Pick<
 /** Pauses above HIGH_WATER until the channel drains to LOW_WATER, so a 100 MB blob never sits in the buffer at once. */
 export const HIGH_WATER = 1 << 20;
 export const LOW_WATER = 256 << 10;
+// Seen in the field: a channel 'open' on a 'connected' connection whose buffer never drains. Without this the
+// send waits forever and so does everything queued behind it in the engine.
+export const STALL_MS = 30_000;
 
 /** A `Channel` over an RTCDataChannel: framing, reassembly and backpressure. */
 export class DataChannelPipe implements Channel {
@@ -131,13 +134,24 @@ export class DataChannelPipe implements Channel {
 
 	private drained(): Promise<void> {
 		return new Promise((resolve, reject) => {
+			let last = this.dc.bufferedAmount;
+			// Progress, not a deadline: a slow TURN relay may take long to drain, but it does drain.
+			const stall = setInterval(() => {
+				if (this.dc.bufferedAmount < last) return void (last = this.dc.bufferedAmount);
+				console.warn('peer-vault-sync: data channel stalled, closing it');
+				gone();
+				this.dc.close();
+			}, STALL_MS);
 			const done = () => {
+				clearInterval(stall);
 				this.dc.removeEventListener('bufferedamountlow', done);
 				this.dc.removeEventListener('close', gone);
 				resolve();
 			};
 			const gone = () => {
+				clearInterval(stall);
 				this.dc.removeEventListener('bufferedamountlow', done);
+				this.dc.removeEventListener('close', gone);
 				reject(new Error('channel closed'));
 			};
 			this.dc.addEventListener('bufferedamountlow', done);
@@ -631,6 +645,8 @@ export class PeerManager {
 			if (
 				s === 'closed' ||
 				s === 'failed' ||
+				// 'closing' too: closing a stalled channel may never complete, nor fire its close event.
+				l.dc?.readyState === 'closing' ||
 				l.dc?.readyState === 'closed' ||
 				(!l.pipe && now - l.since > CONNECT_TIMEOUT) ||
 				(l.disconnectedAt !== null && now - l.disconnectedAt > DISCONNECT_GRACE)

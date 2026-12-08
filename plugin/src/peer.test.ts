@@ -18,6 +18,7 @@ import {
 	openSignal,
 	sealSignal,
 	type Signal,
+	STALL_MS,
 	toFrames,
 	type WebSocketCtor,
 } from './peer';
@@ -139,6 +140,31 @@ describe('DataChannelPipe', () => {
 		expect(rounds).toBeGreaterThan(3);
 		expect(got.map((m) => m.t)).toEqual(['blob', 'done']);
 		expect(got[0]).toEqual({ t: 'blob', hash: 'h', data });
+	});
+
+	test('a buffer that stops draining: the send fails after STALL_MS and the channel is closed; a slow drain is waited for', async () => {
+		vi.useFakeTimers();
+		try {
+			const [x, y] = FakeDC.pair(false);
+			x.readyState = y.readyState = 'open';
+			const tx = new DataChannelPipe(asDC(x));
+			const data = new Uint8Array(3 << 20);
+			const slow = tx.send({ t: 'blob', hash: 'h', data }).then(
+				() => 'sent',
+				(e: Error) => e.message,
+			);
+			await vi.advanceTimersByTimeAsync(0);
+			for (let i = 0; i < 4; i++) {
+				x.bufferedAmount -= 1000; // draining, just slowly
+				await vi.advanceTimersByTimeAsync(STALL_MS);
+			}
+			expect(x.readyState).toBe('open');
+			await vi.advanceTimersByTimeAsync(STALL_MS); // now nothing left the buffer for a whole period
+			expect(await slow).toBe('channel closed');
+			expect(x.readyState).toBe('closed');
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 
 	test('send fails once the channel is closed, and onclose fires', async () => {
@@ -509,6 +535,17 @@ describe('PeerManager link loss', () => {
 		const peer = closer === t.lo ? t.hi.peerId : t.lo.peerId;
 		expect(closer.mgr.links().has(peer)).toBe(false); // the mailbox never counts on a dead link
 		await vi.advanceTimersByTimeAsync(LINK_CHECK + 1000);
+		await relinked(t);
+	});
+
+	test.each(['initiator', 'answerer'] as const)('the %s channel hangs in closing (no close event): found by the link check, rebuilt', async (side) => {
+		vi.useFakeTimers({ shouldAdvanceTime: true });
+		const t = await linked();
+		const [closerPc, dc, otherDc] = side === 'initiator' ? [t.pc, t.pc.dc!, t.pc.dc!.peer!] : [t.other, t.pc.dc!.peer!, t.pc.dc!];
+		dc.readyState = 'closing'; // what a stalled channel closed by DataChannelPipe can stay in
+		await vi.advanceTimersByTimeAsync(LINK_CHECK + 1000);
+		expect(closerPc.connectionState).toBe('closed'); // dropped by the link check
+		otherDc.close(); // the far end sees the connection go
 		await relinked(t);
 	});
 

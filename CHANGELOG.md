@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.3.3 — 2026-12-08
+
+### Fixed
+- Both devices could show "Syncing" forever, with no error, while nothing synced and the mailbox stayed empty. A data channel can stay open on a connected link while its send buffer never drains; a send waiting for it held up the whole sync engine, and with it scans, mailbox imports and replies to the other device. A channel whose buffer makes no progress for 30 seconds is now closed, logged in the console, and the link is rebuilt. A channel stuck closing also counts as lost.
+
+### Upgrade
+- Install on every device: either side of a link can be the one whose channel stalls.
+
 ## 0.3.2 — 2026-12-04
 - `scripts/deploy-prod-append.sh` health-checks `DEPLOY_URL` from the git-ignored `.env` when it is set, such as a custom domain, instead of the workers.dev URL. `--url` still wins.
 
