@@ -121,6 +121,11 @@ export class Mailbox {
 		let blobs: { hash: string; data: Uint8Array }[] = [];
 		let bytes = 0;
 		const sent = new Set<string>();
+		const heads = new Map<string, Set<string>>(); // path -> ids of its current heads
+		const isHead = async (r: Revision) => {
+			if (!heads.has(r.path)) heads.set(r.path, new Set((await this.o.store.heads(r.path)).map((h) => h.id)));
+			return heads.get(r.path)!.has(r.id);
+		};
 		// Each segment's `since` covers the segments before it, so losing any one of them is detectable.
 		const segSince: VersionVector = { ...since };
 		const flush = async (last: boolean) => {
@@ -140,7 +145,8 @@ export class Mailbox {
 		};
 		for (const r of revs) {
 			let data: Uint8Array | undefined;
-			if (r.blobHash && !sent.has(r.blobHash)) {
+			// Superseded versions go without content, like pruned ones, so a new device does not download every old version.
+			if (r.blobHash && !sent.has(r.blobHash) && (await isHead(r))) {
 				data = await this.o.store.getBlob(r.blobHash); // undefined when pruned: the revision still goes
 				if (data && data.length > MAX_BLOB) {
 					this.o.onSkipped?.(r);

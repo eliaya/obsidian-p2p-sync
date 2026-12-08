@@ -135,7 +135,8 @@ export class SyncEngine {
 				case 'revs':
 					s.round.recv = m.revs.length;
 					await this.tracked(ch, () => this.ingest(m.revs));
-					await ch.send({ t: 'want', hashes: Object.keys(await this.missing()) });
+					// Superseded versions stay in history without content, so a new device does not download every old version.
+					await ch.send({ t: 'want', hashes: await this.wanted() });
 					break;
 				case 'want':
 					for (const hash of m.hashes) {
@@ -226,6 +227,29 @@ export class SyncEngine {
 
 	private async missing(): Promise<Record<string, number>> {
 		return (await this.store.getMeta<Record<string, number>>(MISSING)) ?? {};
+	}
+
+	/** Missing content the vault needs now: heads of pending paths, what a deleted head replaced, and the merge base of .md conflicts. */
+	private async wanted(): Promise<string[]> {
+		const needed = new Set<string>();
+		for (const path of (await this.store.getMeta<string[]>(DIRTY)) ?? []) {
+			if (this.vault.ignores?.(path)) continue; // never written; still pending, so wanted once the rule is removed
+			const heads = await this.store.heads(path);
+			for (const h of heads) {
+				if (h.blobHash) needed.add(h.blobHash);
+				if (h.deleted)
+					for (const id of h.parents) {
+						const p = await this.store.getRevision(id); // "Restore a deleted file" needs its last content
+						if (p?.blobHash) needed.add(p.blobHash);
+					}
+			}
+			const live = heads.filter((h) => !h.deleted);
+			if (path.endsWith('.md') && new Set(live.map((h) => h.blobHash)).size > 1) {
+				const base = await this.commonAncestor(live); // mergeHeads three-way merges against it
+				if (base?.blobHash) needed.add(base.blobHash);
+			}
+		}
+		return Object.keys(await this.missing()).filter((h) => needed.has(h));
 	}
 
 	private async record(path: string, data: Uint8Array | null, mtime: number, renamedFrom?: string): Promise<void> {

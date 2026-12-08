@@ -5,6 +5,8 @@ import { BASE, dec, del, expectSame, node, put, snapshot, sync } from './sync.te
 
 let dbs = 0;
 const idbNode = async (id: string) => node(id, await IdbStore.open(`sync-idb-${dbs++}`));
+/** Hashes the second node of a sync() asked the first for. */
+const wanted = (s: Awaited<ReturnType<typeof sync>>) => s.sent[1]!.flatMap((m) => (m.t === 'want' ? m.hashes : []));
 
 describe('SyncEngine on IdbStore', () => {
 	test('add, modify, delete converge', async () => {
@@ -72,35 +74,45 @@ describe('SyncEngine on IdbStore', () => {
 		expect(await c.store.vector()).toEqual({ A: 4 });
 		expect((await c.store.history('f.md')).map((r) => r.id).sort()).toEqual(['A:1', 'A:2', 'A:3', 'A:4']);
 
-		// C still wants the pruned content; it does not block anything, it is just asked for again.
+		// C asks only for the head's content; the superseded versions stay in `missing` unrequested until prune expires them.
+		const v4 = (await a.store.heads('f.md'))[0]!.blobHash!;
+		expect(wanted(ac)).toEqual([v4]);
+		for (const r of await c.store.history('f.md')) expect(await c.store.hasBlob(r.blobHash!)).toBe(r.id === 'A:4');
+		const superseded = (await a.store.history('f.md')).filter((r) => r.id !== 'A:4').map((r) => r.blobHash!);
 		const missing = (await c.store.getMeta<Record<string, number>>('sync:missing')) ?? {};
-		expect(Object.keys(missing).sort()).toEqual(old.map((r) => r.blobHash!).sort());
+		expect(Object.keys(missing).sort()).toEqual(superseded.sort());
 		const again = await sync(a, c);
 		expect(again.res.every((r) => r.status === 'fulfilled')).toBe(true);
-		expect(again.sent[1]!.filter((m) => m.t === 'want').map((m) => m.t === 'want' && m.hashes.length)).toEqual([2]);
-		expect(Object.keys((await c.store.getMeta<Record<string, number>>('sync:missing'))!)).toHaveLength(2);
-		// Once the whole room has expired that history, nobody asks for it any more.
-		await b.eng.prune(3000);
-		await c.eng.prune(3000);
+		expect(wanted(again)).toEqual([]);
+		expect(Object.keys((await c.store.getMeta<Record<string, number>>('sync:missing'))!)).toHaveLength(3);
+		// Once the whole room has expired that history, nothing is left to remember.
+		await b.eng.prune(4000);
+		await c.eng.prune(4000);
 		expect(await c.store.getMeta('sync:missing')).toEqual({});
-		const wants = [...(await sync(a, c)).sent[1]!, ...(await sync(b, c)).sent[1]!].flatMap((m) => (m.t === 'want' ? m.hashes : []));
+		const wants = [...wanted(await sync(a, c)), ...wanted(await sync(b, c))];
 		expect(wants).toEqual([]);
 		await expectSame(a, b, c);
 		expect(dec(c.vault.files.get('f.md'))).toBe('v4');
 	});
-	test('content pruned on A but still on B reaches C through B', async () => {
+	test('content pruned on A but still on B is not fetched by C: it is superseded', async () => {
 		const a = await idbNode('A');
 		const b = await idbNode('B');
 		const c = await idbNode('C');
 		await put(a, 'f.md', 'v1', 1000);
+		await sync(a, b); // v1 is still the head, so B holds it
 		await put(a, 'f.md', 'v2', 2000);
 		await sync(a, b);
 		await a.eng.prune(2000);
+		const v1 = (await a.store.history('f.md')).find((r) => r.id === 'A:1')!;
+		expect(await a.store.hasBlob(v1.blobHash!)).toBe(false);
+		expect(await b.store.hasBlob(v1.blobHash!)).toBe(true);
 		await sync(a, c);
-		expect(Object.keys((await c.store.getMeta<Record<string, number>>('sync:missing'))!)).toHaveLength(1);
-		await sync(b, c);
-		expect(await c.store.getMeta('sync:missing')).toEqual({});
-		const v1 = (await c.store.history('f.md')).find((r) => r.id === 'A:1')!;
-		expect(dec(await c.store.getBlob(v1.blobHash!))).toBe('v1');
+		expect(Object.keys((await c.store.getMeta<Record<string, number>>('sync:missing'))!)).toEqual([v1.blobHash]);
+		expect(wanted(await sync(b, c))).toEqual([]);
+		expect(await c.store.hasBlob(v1.blobHash!)).toBe(false);
+		expect(Object.keys((await c.store.getMeta<Record<string, number>>('sync:missing'))!)).toEqual([v1.blobHash]);
+		expect((await c.store.history('f.md')).map((r) => r.id).sort()).toEqual(['A:1', 'A:2']);
+		expect(dec(c.vault.files.get('f.md'))).toBe('v2');
+		await expectSame(a, b, c);
 	});
 });

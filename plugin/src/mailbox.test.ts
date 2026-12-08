@@ -3,6 +3,7 @@ import { decrypt, deriveKeys, encrypt, fromBase64Url, generateIdentity, generate
 import { Mailbox, SEGMENT_BYTES } from './mailbox';
 import { type Http, type LinkState, RelayClient, RelayError, unpack, type WebSocketCtor } from './peer';
 import { dec, MemStore, node, put, sync } from './sync.testkit';
+import type { Revision } from './types';
 
 const ROOM = '0123456789abcdef0123456789abcdef';
 
@@ -265,6 +266,37 @@ describe('Mailbox', () => {
 		await b.box.receive();
 		expect(await b.store.vector()).toEqual(await a.store.vector());
 		expect([...b.vault.files.get('big.bin')!.subarray(0, 3)]).toEqual([99, 99, 99]);
+	});
+
+	test('uploads carry content only for current versions; a fresh device still ends with the latest', async () => {
+		const { relay, device, mailboxKey } = await setup();
+		const header = async (data: Uint8Array) => unpack<{ revs: Revision[]; blobs: { hash: string }[] }>(await decrypt(mailboxKey, data)).header;
+		const a = await device();
+		const b = await device();
+		for (const v of ['v1', 'v2', 'v3']) await put(a, 'n.md', v);
+		await put(a, 'o.md', 'other');
+		const heads = (await Promise.all(['n.md', 'o.md'].map((p) => a.store.heads(p)))).flatMap((hs) => hs.map((h) => h.blobHash!));
+		const [v1] = (await a.store.history('n.md')).slice(-1);
+
+		await a.box.push();
+		const pushed = await header(relay.puts[0]!.data);
+		expect(pushed.revs).toHaveLength(4); // every revision goes
+		expect(pushed.blobs.map((x) => x.hash).sort()).toEqual([...heads].sort()); // only the heads bring content
+		await b.box.receive();
+		expect(files(b)).toEqual({ 'n.md': 'v3', 'o.md': 'other' });
+		expect(await b.store.vector()).toEqual(await a.store.vector());
+		expect(await b.store.hasBlob(v1!.blobHash!)).toBe(false);
+
+		const c = await device(); // asks for the whole vault; A's answer is built the same way
+		await c.box.start();
+		await a.box.receive();
+		const reply = await header(relay.puts[relay.puts.length - 1]!.data);
+		expect(reply.revs).toHaveLength(4);
+		expect(reply.blobs.map((x) => x.hash).sort()).toEqual([...heads].sort());
+		await c.box.receive();
+		expect(files(c)).toEqual(files(a));
+		expect(await c.store.vector()).toEqual(await a.store.vector());
+		expect(await c.store.hasBlob(v1!.blobHash!)).toBe(false);
 	});
 
 	test('uploads carry neither file names nor file contents in the clear', async () => {

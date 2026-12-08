@@ -311,4 +311,76 @@ describe('SyncEngine', () => {
 		await Promise.allSettled([a.eng.connect(ch.a), b.eng.connect(ch.b)]);
 		await expect(a.eng.connect(ch.a)).rejects.toThrow('channel closed');
 	});
+
+	describe('a new device fetches only the content it needs', () => {
+		const wantsOf = (s: Awaited<ReturnType<typeof sync>>) => s.sent[1]!.flatMap((m) => (m.t === 'want' ? m.hashes : []));
+
+		test('every revision arrives, only the heads bring content', async () => {
+			const a = node('A');
+			const b = node('B');
+			for (let i = 1; i <= 5; i++) await put(a, 'f.bin', new Uint8Array([i]));
+			for (let i = 1; i <= 3; i++) await put(a, 'n.md', `note v${i}`);
+			const res = await sync(a, b);
+			expect(res.res.every((r) => r.status === 'fulfilled')).toBe(true);
+			await expectSame(a, b);
+			const heads = [...(await a.store.heads('f.bin')), ...(await a.store.heads('n.md'))].map((h) => h.blobHash!);
+			expect(heads).toHaveLength(2);
+			expect(wantsOf(res).sort()).toEqual([...heads].sort());
+			const bin = await b.store.history('f.bin');
+			const note = await b.store.history('n.md');
+			expect([bin.length, note.length]).toEqual([5, 3]);
+			for (const r of [...bin, ...note]) expect(await b.store.hasBlob(r.blobHash!)).toBe(heads.includes(r.blobHash!));
+		});
+
+		test('a deleted file keeps the content of its last live version', async () => {
+			const a = node('A');
+			const b = node('B');
+			await put(a, 'gone.md', 'first');
+			await put(a, 'gone.md', 'last words');
+			await del(a, 'gone.md');
+			await sync(a, b);
+			expect(b.vault.files.has('gone.md')).toBe(false);
+			const [tomb, last, first] = await b.store.history('gone.md');
+			expect([tomb!.deleted, last!.deleted, first!.deleted]).toEqual([true, false, false]);
+			expect(dec(await b.store.getBlob(last!.blobHash!))).toBe('last words');
+			expect(await b.store.hasBlob(first!.blobHash!)).toBe(false);
+		});
+
+		test('an ignored path is not fetched until its rule is removed, then only its head', async () => {
+			const a = node('A');
+			const b = node('B');
+			let ignoring = true;
+			Object.assign(b.vault, { ignores: (p: string) => ignoring && p === 'cache.json' });
+			await put(a, 'cache.json', '{"v":1}');
+			await put(a, 'cache.json', '{"v":2}');
+			await put(a, 'n.md', 'note');
+			const first = await sync(a, b);
+			expect(wantsOf(first)).toEqual([(await a.store.heads('n.md'))[0]!.blobHash]);
+			expect(b.vault.files.has('cache.json')).toBe(false);
+			ignoring = false;
+			const second = await sync(a, b);
+			expect(wantsOf(second)).toEqual([(await a.store.heads('cache.json'))[0]!.blobHash]);
+			await expectSame(a, b);
+			expect(dec(b.vault.files.get('cache.json'))).toBe('{"v":2}');
+		});
+
+		test('concurrent .md edits still merge when the common ancestor was never fetched', async () => {
+			const a = node('A');
+			const b = node('B');
+			const c = node('C');
+			await put(a, 'n.md', BASE);
+			await sync(a, c);
+			await put(a, 'n.md', BASE.replace('apples', 'green apples'));
+			await put(c, 'n.md', BASE.replace('plums', 'ripe plums'));
+			await sync(a, b); // B takes A:2's content only; BASE is superseded
+			const base = (await a.store.history('n.md')).find((r) => r.id === 'A:1')!;
+			expect(await b.store.hasBlob(base.blobHash!)).toBe(false);
+			const res = await sync(c, b); // C:1 is concurrent with A:2: B must ask for their common ancestor too
+			expect(wantsOf(res)).toContain(base.blobHash);
+			const text = dec(b.vault.files.get('n.md'))!;
+			expect(text).toContain('green apples');
+			expect(text).toContain('ripe plums');
+			expect(b.conflicts[0]?.kind).toBe('merge');
+		});
+	});
 });

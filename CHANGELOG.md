@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.3.4 — 2026-12-08
+
+### Fixed
+- A device catching up downloaded the content of every retained version of every file before it wrote anything, so a vault with a large, often rewritten file (such as a plugin's cache under the config folder) kept a new device at "Syncing" for hours. A device now asks only for the content its vault needs: the current version of each file, the last content of a deleted file (so it can be restored), and the common ancestor of a note edited on two devices (so it still merges). Older versions still appear in the file history; their content stays on the devices that hold it.
+- The mailbox likewise uploads content only for current versions, so answering a new device's request no longer copies the whole history to the relay.
+- Paths matched by `.syncignore` are no longer fetched.
+
+### Upgrade
+- Install on every device. A device on 0.3.3 or older still sends what it is asked for, so updating the device that is catching up is what makes its first sync short.
+- If a plugin rewrites a large cache file in the config folder, add it to `.syncignore`; history already recorded for it stays until `retentionDays` expires it.
+
 ## 0.3.3 — 2026-12-08
 
 ### Fixed
